@@ -1,0 +1,94 @@
+name: Self-hosted ZenStory images
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Upstream prod-v tag (empty follows release-production)
+        required: false
+        type: string
+  schedule:
+    - cron: '27 1,7,13,19 * * *'
+
+permissions: {}
+
+concurrency:
+  group: selfhost-images
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'anlongvip/zenstory'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      packages: write
+    env:
+      UPSTREAM: https://github.com/zenstory-ai/zenstory.git
+      REGISTRY_PREFIX: ghcr.io/anlongvip/zenstory
+    steps:
+      - name: Resolve official production source
+        env:
+          REQUESTED_TAG: ${{ inputs.release_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          refs=$(git ls-remote "$UPSTREAM" refs/heads/release-production 'refs/tags/prod-v*')
+          tag="$REQUESTED_TAG"
+          if [[ -z "$tag" ]]; then
+            head=$(awk '$2=="refs/heads/release-production" {print $1}' <<<"$refs")
+            test -n "$head"
+            tag=$(awk -v sha="$head" '$1==sha && $2 ~ /^refs\/tags\/prod-v/ {sub(/^refs\/tags\//,"",$2);sub(/\^\{\}$/, "",$2); print $2}' <<<"$refs" | sort -Vu | tail -1)
+          fi
+          [[ "$tag" =~ ^prod-v[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]+$ ]]
+          ref="refs/tags/$tag"
+          sha=$(awk -v ref="$ref" '$2==ref {tag=$1} $2==ref"^{}" {commit=$1} END {print commit ? commit : tag}' <<<"$refs")
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          if [[ -z "$REQUESTED_TAG" ]]; then test "$sha" = "$head"; fi
+          git init -q source
+          git -C source fetch -q --no-tags --depth=1 "$UPSTREAM" "$ref"
+          git -C source checkout -q --detach FETCH_HEAD
+          test "$(git -C source rev-parse HEAD)" = "$sha"
+          printf 'RELEASE_TAG=%s\nSOURCE_SHA=%s\n' "$tag" "$sha" >> "$GITHUB_ENV"
+          printf 'Upstream: `%s` (`%s`)\n' "$tag" "$sha" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Sign in to GitHub Packages
+        env:
+          PACKAGES_TOKEN: ${{ github.token }}
+        run: printf '%s' "$PACKAGES_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Build, check and publish versioned images
+        env:
+          WEB_API_URL: ${{ vars.ZENSTORY_WEB_API_URL }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$WEB_API_URL" =~ ^https://[a-zA-Z0-9.-]+(:[0-9]+)?$ ]]; then
+            echo 'Set the ZENSTORY_WEB_API_URL repository variable to the public HTTPS API origin.' >&2
+            exit 1
+          fi
+          for service in web server; do
+            image="$REGISTRY_PREFIX-$service:$RELEASE_TAG"
+            if info=$(docker buildx imagetools inspect "$image" --format '{{json .Image.Config.Labels}}' 2>inspect.err); then
+              jq -e --arg sha "$SOURCE_SHA" '.["org.opencontainers.image.revision"] == $sha' <<<"$info" >/dev/null
+              printf '%s already published at this revision\n' "$image"
+              continue
+            elif ! grep -Eiq 'manifest unknown|name unknown|not found' inspect.err; then
+              cat inspect.err >&2
+              exit 1
+            fi
+            args=()
+            if [[ "$service" = web ]]; then args+=(--build-arg "VITE_API_BASE_URL=$WEB_API_URL"); fi
+            docker build --platform linux/amd64 --provenance=false --load \
+              --label "org.opencontainers.image.revision=$SOURCE_SHA" \
+              --label "org.opencontainers.image.version=$RELEASE_TAG" \
+              --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+              "${args[@]}" -t "$image" "source/apps/$service"
+            if [[ "$service" = web ]]; then
+              docker run --rm --network none --entrypoint node "$image" -e 'const fs = require("node:fs"); const entry = JSON.parse(fs.readFileSync("dist/version.json")).entry; fs.accessSync("dist" + entry); fs.accessSync("static-server.mjs")'
+            else
+              docker run --rm --network none --entrypoint python "$image" -c 'from pathlib import Path; import fastapi, sqlmodel; assert Path("scripts/start_api.py").is_file()'
+            fi
+            docker push "$image"
+            docker buildx imagetools inspect "$image" >> "$GITHUB_STEP_SUMMARY"
+          done
