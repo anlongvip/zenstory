@@ -78,11 +78,11 @@ for (const host of ['app.zenstory.ai', 'app-preview.zenstory.ai']) {
         const assertReader = async () => {
           await expect(page).toHaveURL(origin + path);
           await expect(page.locator('#root main h1')).toHaveText(title);
-          await expect(page).toHaveTitle(`${title} - ZhiMo Story`);
+          await expect(page).toHaveTitle(`${title} - ZenStory`);
           await expect(page.locator('link[rel="canonical"]')).toHaveCount(1);
           await expect(page.locator('link[rel="canonical"]')).toHaveAttribute('href', 'https://zenstory.ai' + path);
           await expect(page.locator('meta[property="og:url"]')).toHaveAttribute('content', 'https://zenstory.ai' + path);
-          await expect(page.locator('meta[property="og:title"]')).toHaveAttribute('content', `${title} - ZhiMo Story`);
+          await expect(page.locator('meta[property="og:title"]')).toHaveAttribute('content', `${title} - ZenStory`);
           await expect(page.locator('#legal-zh')).toHaveCount(0);
         };
         await page.goto(origin + '/');
