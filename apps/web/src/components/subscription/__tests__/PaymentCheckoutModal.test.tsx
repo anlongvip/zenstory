@@ -115,7 +115,8 @@ describe('PaymentCheckoutModal', () => {
     vi.unstubAllGlobals()
   })
 
-  it('offers only Alipay and creates the selected yearly order once', async () => {
+  it.each(['https://zpayz.cn/submit.php', 'https://y1yun.net/api/pay/submit'])(
+    'offers only Alipay and submits the selected yearly order once to %s', async (action) => {
     const submit = vi.spyOn(HTMLFormElement.prototype, 'submit').mockImplementation(() => undefined)
     vi.mocked(paymentApi.createOrder).mockResolvedValue({
       order: {
@@ -123,7 +124,7 @@ describe('PaymentCheckoutModal', () => {
         plan_display_name: 'Pro', cycle: 'year', amount_cents: 19000, payment_method: 'alipay', status: 'pending',
         fulfillment_status: 'pending', created_at: '2026-10-05T00:00:00Z', paid_at: null, fulfilled_at: null, failure_reason: null,
       },
-      checkout: { action: 'https://zpayz.cn/submit.php', method: 'POST', fields: { pid: 'merchant', type: 'alipay', sign: 'signed' } },
+      checkout: { action, method: 'POST', fields: { pid: 'merchant', type: 'alipay', sign: 'signed' } },
     })
 
     renderModal()
@@ -145,7 +146,7 @@ describe('PaymentCheckoutModal', () => {
     await waitFor(() => expect(submit).toHaveBeenCalledTimes(1))
     const submittedForm = submit.mock.instances[0] as HTMLFormElement
     expect(submittedForm.method.toLowerCase()).toBe('post')
-    expect(submittedForm.action).toBe('https://zpayz.cn/submit.php')
+    expect(submittedForm.action).toBe(action)
     expect(submittedForm.querySelector<HTMLInputElement>('input[name="type"]')?.value).toBe('alipay')
   })
 

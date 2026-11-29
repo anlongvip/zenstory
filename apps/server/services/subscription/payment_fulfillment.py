@@ -3,16 +3,20 @@
 from __future__ import annotations
 
 import logging
+import re
 import secrets
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
 from typing import Literal
 
 from sqlalchemy import or_, update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
+from config.branding import BRAND_NAME
 from config.datetime_utils import utcnow
 from models.payment import PaymentOrder
+from models.subscription import SubscriptionPlan
 from services.subscription.subscription_service import subscription_service
 from utils.logger import get_logger, log_with_context
 
@@ -45,6 +49,7 @@ CYCLE_DAYS = {"month": 30, "year": 365}
 FULFILLMENT_FAILURE_REASON = "subscription_fulfillment_failed"
 AMOUNT_MISMATCH_FAILURE_REASON = "amount_mismatch"
 AMOUNT_UNVERIFIED_FAILURE_REASON = "amount_unverified"
+_MONEY_RE = re.compile(r"^[0-9]+(?:\.[0-9]{1,2})?$")
 
 # Paid orders whose entitlement is not (yet) granted, pending/paid fulfillment
 # failures, partially refunded paid orders, or disputed orders (even if already
@@ -62,6 +67,73 @@ def new_out_trade_no() -> str:
     """14 UTC timestamp digits + 16 cryptographically random digits."""
     timestamp = datetime.utcnow().strftime("%Y%m%d%H%M%S")
     return timestamp + "".join(str(secrets.randbelow(10)) for _ in range(16))
+
+
+def yuan_to_cents(value: str) -> int:
+    if not _MONEY_RE.fullmatch(value):
+        raise CallbackError("invalid_money")
+    try:
+        amount = Decimal(value)
+    except InvalidOperation as exc:
+        raise CallbackError("invalid_money") from exc
+    cents = int(amount * 100)
+    if amount <= 0 or Decimal(cents) / 100 != amount:
+        raise CallbackError("invalid_money")
+    return cents
+
+
+def format_yuan(cents: int) -> str:
+    return f"{cents // 100}.{cents % 100:02d}"
+
+
+def create_alipay_order(
+    session: Session,
+    *,
+    provider: str,
+    user_id: str,
+    plan_name: str,
+    cycle: str,
+    payment_method: str,
+    upgrade_source: str | None,
+) -> PaymentOrder:
+    if plan_name != "pro" or cycle not in CYCLE_DAYS or payment_method != "alipay":
+        raise PaymentError("Unsupported payment option")
+    plan = session.exec(
+        select(SubscriptionPlan).where(
+            SubscriptionPlan.name == plan_name,
+            SubscriptionPlan.is_active.is_(True),
+        )
+    ).first()
+    if not plan:
+        raise PaymentError("Plan is unavailable")
+    amount_cents = plan.price_monthly_cents if cycle == "month" else plan.price_yearly_cents
+    if amount_cents <= 0:
+        raise PaymentError("Plan price is unavailable")
+
+    duration_days = CYCLE_DAYS[cycle]
+    cycle_label = "月度" if cycle == "month" else "年度"
+    order = PaymentOrder(
+        provider=provider,
+        currency="CNY",
+        out_trade_no=new_out_trade_no(),
+        user_id=user_id,
+        plan_name=plan.name,
+        plan_display_name=plan.display_name,
+        product_name=f"{BRAND_NAME} Pro {cycle_label}会员（{duration_days}天）",
+        cycle=cycle,
+        amount_cents=amount_cents,
+        duration_days=duration_days,
+        payment_method=payment_method,
+        upgrade_source=upgrade_source,
+    )
+    session.add(order)
+    try:
+        session.commit()
+    except IntegrityError as exc:
+        session.rollback()
+        raise PaymentError("Could not create payment order") from exc
+    session.refresh(order)
+    return order
 
 
 def begin_serialized_write(session: Session) -> None:

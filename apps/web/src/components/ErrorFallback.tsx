@@ -25,7 +25,7 @@ export function ErrorFallback({
 }) {
   const { t } = useTranslation("common", { useSuspense: false });
 
-  const title = staleBuild ? t("appUpdate.title", "ZenStory 已更新") : t("errorBoundary.title", "出了点问题");
+  const title = staleBuild ? t("appUpdate.title", "ZhiMo Story 已更新") : t("errorBoundary.title", "出了点问题");
   const description = staleBuild
     ? t("appUpdate.requiredDescription", "需要刷新页面才能继续加载。如有正在编辑的内容，建议先保存。")
     : variant === "page"

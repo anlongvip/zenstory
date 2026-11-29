@@ -37,7 +37,7 @@
     "unlockPro": "Unlock Pro",
     "usageTitle": "Current usage",
     "compareTitle": "Pick the plan that fits how you write",
-    "catalogSubtitle": "Free includes 3 AI messages per day.",
+    "catalogSubtitle": "Free includes up to 3 AI messages per day (12 total).",
     "billingCycleLabel": "Duration",
     "free": "Free",
     "perMonth": "/month",
@@ -122,9 +122,9 @@
     "backToBilling": "Back to Plans & Benefits",
     "ctaRenewPro": "Renew Pro",
     "paymentRefresh": "Refresh payment status",
-    "paymentPendingTimeout": "Payment isn't confirmed yet. If you've already paid, don't pay again. Click \"Refresh payment status\" in a moment; if Pro still isn't active, email support@zenstory.ai with your order number.",
+    "paymentPendingTimeout": "Payment isn't confirmed yet. If you've already paid, don't pay again. Click \"Refresh payment status\" in a moment; if Pro still isn't active, email {{supportEmail}} with your order number.",
     "paymentFulfillmentRetrying": "Payment confirmed, Pro not active yet",
-    "paymentFulfillmentRetryingHint": "Don't pay again. Click \"Refresh payment status\" in a moment; if Pro still isn't active, email support@zenstory.ai with the order number below.",
+    "paymentFulfillmentRetryingHint": "Don't pay again. Click \"Refresh payment status\" in a moment; if Pro still isn't active, email {{supportEmail}} with the order number below.",
     "paymentRedirecting": "Opening Alipay…",
     "paymentRedirectingCard": "Opening secure Creem checkout…",
     "ctaProNeutral": "Get or renew Pro",
@@ -136,6 +136,10 @@
     "proNoDailyLimit": "Pro has no daily AI message limit.",
     "freeDailyMessageLimitHint": "Free users can send up to {{limit}} AI messages per day. Resets daily at 00:00 UTC+8.",
     "freeDailyMessageLimitHintLocal": "Free users can send up to {{limit}} AI messages per day. Resets daily at {{localTime}} local time (00:00 UTC+8).",
+    "dailyWithLifetimeCap": "{{daily}} ({{lifetime}} total)",
+    "freeDailyAndLifetimeLimitHint": "Free accounts include up to {{limit}} AI messages per day and {{lifetimeLimit}} total ({{lifetimeUsed}}/{{lifetimeLimit}} used). Daily allowance resets at 00:00 UTC+8.",
+    "freeDailyAndLifetimeLimitHintLocal": "Free accounts include up to {{limit}} AI messages per day and {{lifetimeLimit}} total ({{lifetimeUsed}}/{{lifetimeLimit}} used). Daily allowance resets at {{localTime}} local time (00:00 UTC+8).",
+    "freeLifetimeExhaustedHint": "You've used all {{lifetimeLimit}} free AI messages for this account ({{lifetimeUsed}}/{{lifetimeLimit}}). Upgrade to Pro for unlimited AI writing.",
     "monthlyQuotaResetHint": "Monthly quotas reset on the 1st at 00:00 UTC+8.",
     "availableWithPro": "Available with Pro",
     "metricAiConversations": "Daily AI messages",
@@ -218,7 +222,8 @@
   "ideaQuota": {
     "descriptionOnDay": "They come back on {{day}} at 00:00 UTC+8. Your idea stays in the box; press \"Start Writing\" then to pick it up. To write now, get Pro: no daily message limit.",
     "descriptionTomorrow": "They come back tomorrow at 00:00 UTC+8. Your idea stays in the box; press \"Start Writing\" then to pick it up. To write now, get Pro: no daily message limit.",
-    "descriptionLocal": "They come back on {{local}} your time (00:00 UTC+8). Your idea stays in the box; press \"Start Writing\" then to pick it up. To write now, get Pro: no daily message limit."
+    "descriptionLocal": "They come back on {{local}} your time (00:00 UTC+8). Your idea stays in the box; press \"Start Writing\" then to pick it up. To write now, get Pro: no daily message limit.",
+    "descriptionLifetime": "Your idea stays in the box. Upgrade to Pro for unlimited AI writing—your existing drafts and exports stay available."
   },
   "inspirations": {
     "featured": "Featured Inspirations",
@@ -263,7 +268,7 @@
   },
   "common": {
     "loading": "Loading…",
-    "appName": "ZenStory",
+    "appName": "ZhiMo Story",
     "slogan": "Let AI be your creative partner",
     "createButton": "Start Writing",
     "creatingProject": "Creating project…",

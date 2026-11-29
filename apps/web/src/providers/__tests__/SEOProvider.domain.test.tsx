@@ -85,7 +85,7 @@ describe('SEOProvider domain metadata', () => {
     await waitFor(() => {
       expect(screen.getByTestId('canonical')).toHaveTextContent(`${window.location.origin}/docs/second`)
       expect(screen.getByTestId('og')).toHaveTextContent('article')
-      expect(screen.getByTestId('og')).toHaveTextContent('Second guide · ZenStory Docs | ZenStory AI')
+      expect(screen.getByTestId('og')).toHaveTextContent('Second guide · ZhiMo Story Docs')
       expect(screen.getByTestId('og')).toHaveTextContent('Second guide description.')
     })
   })
@@ -111,9 +111,9 @@ describe('SEOProvider domain metadata', () => {
 
     expect(screen.getByTestId('schema')).toBeEmptyDOMElement()
     expect(screen.getByTestId('og')).toHaveTextContent('article')
-    expect(screen.getByTestId('og')).toHaveTextContent('Documentation - ZenStory')
-    expect(screen.getByTestId('og')).toHaveTextContent('ZenStory documentation')
-    expect(screen.getByTestId('og')).toHaveTextContent('https://zenstory.ai/brand/zenstory-ai-mark.svg')
+    expect(screen.getByTestId('og')).toHaveTextContent('Documentation - ZhiMo Story')
+    expect(screen.getByTestId('og')).toHaveTextContent('ZhiMo Story documentation')
+    expect(screen.getByTestId('og')).toHaveTextContent(`${window.location.origin}/brand/zhimo-story-mark.svg`)
   })
 
   it('preserves the prior docs description and image when an article has no paragraph', async () => {

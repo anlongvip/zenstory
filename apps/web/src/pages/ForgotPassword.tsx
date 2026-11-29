@@ -7,12 +7,12 @@ import { AlertCircle, Mail } from "../components/icons";
 import { PublicHeader } from "../components/PublicHeader";
 import { Button } from "../components/ui/Button";
 import { authConfig } from "../config/auth";
+import { SUPPORT_EMAIL, SUPPORT_MAILTO } from "../config/support";
 import { isPasswordResetUnavailable, passwordResetApi } from "../lib/passwordResetApi";
 import { toast } from "../lib/toast";
 
 const RESEND_COOLDOWN_SECONDS = 60;
 const MAX_PASSWORD_BYTES = 72;
-const SUPPORT_EMAIL = "support@zenstory.ai";
 
 type Step = "email" | "code" | "unavailable";
 
@@ -53,7 +53,6 @@ export default function ForgotPassword() {
     return <Navigate to="/login" replace />;
   }
 
-  const supportEmail = t("auth:forgotPassword.supportEmail", SUPPORT_EMAIL);
   const trimmedEmail = email.trim();
   const language = i18n?.language?.toLowerCase().startsWith("en") ? "en" : "zh";
 
@@ -140,7 +139,7 @@ export default function ForgotPassword() {
     step === "unavailable"
       ? t("auth:forgotPassword.unavailableSubtitle", "暂时没法在线重设密码，发邮件给我们就好")
       : step === "code"
-        ? t("auth:forgotPassword.codeSentHint", "如果这个邮箱注册过 ZenStory，验证码已经发出，10 分钟内有效。")
+        ? t("auth:forgotPassword.codeSentHint", "如果这个邮箱注册过 ZhiMo Story，验证码已经发出，10 分钟内有效。")
         : t("auth:forgotPassword.subtitle", "输入注册时用的邮箱，我们会发一个验证码给你");
 
   return (
@@ -368,7 +367,7 @@ export default function ForgotPassword() {
                 </div>
 
                 <a
-                  href={`mailto:${supportEmail}`}
+                  href={SUPPORT_MAILTO}
                   className="inline-flex min-h-[48px] w-full items-center justify-center rounded-xl border border-transparent bg-[hsl(var(--primary))] px-6 py-3 text-base font-medium text-[hsl(var(--primary-foreground))] transition-colors hover:bg-[hsl(var(--primary-hover))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--accent-light))] focus-visible:ring-offset-2 focus-visible:ring-offset-[hsl(var(--bg-secondary))]"
                 >
                   {t("auth:forgotPassword.contactSupportAction", "发送邮件")}
@@ -390,10 +389,10 @@ export default function ForgotPassword() {
             <p className="mt-6 text-center text-xs text-[hsl(var(--text-tertiary))]">
               {t("auth:forgotPassword.noEmailPrefix", "收不到邮件？发邮件给")}{" "}
               <a
-                href={`mailto:${supportEmail}`}
+                href={SUPPORT_MAILTO}
                 className="underline hover:text-[hsl(var(--text-secondary))] transition-colors"
               >
-                {supportEmail}
+                {SUPPORT_EMAIL}
               </a>
             </p>
           )}

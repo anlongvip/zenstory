@@ -248,13 +248,13 @@ const allowedHosts = (process.env.VITE_ALLOWED_HOSTS || 'localhost,127.0.0.1')
   .filter(Boolean)
 
 // https://vite.dev/config/
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   plugins: [
     localeBundlePlugin(path.resolve(__dirname, 'public/locales')),
     react(),
     apiPreconnectPlugin(),
     appVersionManifest(),
-    sitemapPlugin({
+    mode !== 'selfhost' && sitemapPlugin({
       // 从环境变量读取 hostname,开发环境用 localhost
       hostname: process.env.VITE_BASE_URL || 'http://localhost:5173',
       // 添加 SPA 路由(不是实际 HTML 文件)
@@ -349,4 +349,4 @@ export default defineConfig({
       },
     },
   },
-})
+}))

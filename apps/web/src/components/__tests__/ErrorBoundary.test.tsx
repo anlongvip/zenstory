@@ -92,7 +92,7 @@ describe("ErrorBoundary", () => {
       </ErrorBoundary>,
     );
 
-    expect(screen.getByText("ZenStory 已更新")).toBeInTheDocument();
+    expect(screen.getByText("ZhiMo Story 已更新")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "重试" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "重新加载页面" }));
     expect(reloadSpy).toHaveBeenCalledTimes(1);

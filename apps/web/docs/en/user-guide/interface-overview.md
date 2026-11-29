@@ -1,6 +1,6 @@
 # Interface overview
 
-After signing in to ZenStory, you work across two main surfaces: the **dashboard** (where you manage your projects, Reference Library, skills, and subscription) and the **project workspace** (the three-pane writing environment).
+After signing in to ZhiMo Story, you work across two main surfaces: the **dashboard** (where you manage your projects, Reference Library, skills, and subscription) and the **project workspace** (the three-pane writing environment).
 
 ## 1. Dashboard header and home
 
@@ -15,7 +15,7 @@ From top to bottom, the dashboard home includes:
 
 - **Pro renewal reminder banner**: When an active Pro plan is within 7 days of expiring, a banner shows the remaining days or expiration time with **Renew Pro** and **Dismiss** actions.
 - **Creation box and first-work card**: Choose **Long-form Novel**, **Short Story**, or **Short-drama Script**, enter a one-line idea (or click an example prompt below to fill it in), and click **Start Writing**—the workbench opens the work and sends your idea to the AI assistant (leaving the box blank opens a clean workspace). On a newly verified account, you can also click **Open it** directly on the **Your first work is ready** card at the top.
-- **Manuscript import action**: Click **Have a draft already? Import it (txt / md)** directly below the creation box to upload a `.txt` or `.md` manuscript. ZenStory creates a project of the selected format named after your file, splits recognizable chapter headings into chapter files without calling the AI or using daily AI messages, and opens Chapter 1.
+- **Manuscript import action**: Click **Have a draft already? Import it (txt / md)** directly below the creation box to upload a `.txt` or `.md` manuscript. ZhiMo Story creates a project of the selected format named after your file, splits recognizable chapter headings into chapter files without calling the AI or using daily AI messages, and opens Chapter 1.
 - **Recent Projects**: Shows your most recently updated works—click a card to open the project or click the delete icon in the top-right corner of a card to remove it. A search bar appears automatically once you have more than 6 projects, and **View All** opens the full **My Projects** page.
 
 ## 2. Project workspace layout
@@ -24,8 +24,8 @@ Opening a project brings up the top toolbar and the left, center, and right work
 
 ### 1. Project top toolbar
 
-- **Left side**: Click the ZenStory logo to **Back to dashboard**, or click the current project title to open the **Project Switcher**. The switcher always includes a search box at the top, lets you click any project to switch, hover a project row to **Rename** or **Delete** it, or click **New Project** at the bottom to expand a name input and create a new long-form novel project.
-- **Right side (desktop)**: Shows your daily AI message badge (on Free), **Manage Subscription**, **Export whole work (TXT)** (or **Export whole script (TXT)** in screenplay projects), **More Actions** (**Download current file (TXT)** when a file is open, **Help Docs**, and **Send Feedback**), **Settings**, and your user menu. On mobile, these actions are grouped inside the top-right menu.
+- **Left side**: Click the ZhiMo Story logo to **Back to dashboard**, or click the current project title to open the **Project Switcher**. The switcher always includes a search box at the top, lets you click any project to switch, hover a project row to **Rename** or **Delete** it, or click **New Project** at the bottom to expand a name input and create a new long-form novel project.
+- **Right side (desktop)**: Shows your daily AI message badge (on Free), **Manage Subscription**, **Export whole work (TXT)** (or **Export whole script (TXT)** in screenplay projects), **More Actions** (**Help Docs** and **Send Feedback**), **Settings**, and your user menu. On mobile, these actions are grouped inside the top-right menu.
 
 ### 2. Left sidebar: Files, Skills, and Materials
 

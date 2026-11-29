@@ -37,7 +37,7 @@
     "unlockPro": "解锁 Pro",
     "usageTitle": "当前用量",
     "compareTitle": "选一个适合你的方案",
-    "catalogSubtitle": "免费版每天包含 3 条 AI 消息。",
+    "catalogSubtitle": "免费版每日最多 3 条、共 12 条免费 AI 消息。",
     "billingCycleLabel": "购买时长",
     "free": "免费",
     "perMonth": "/月",
@@ -122,9 +122,9 @@
     "backToBilling": "返回订阅权益",
     "ctaRenewPro": "续费 Pro",
     "paymentRefresh": "刷新支付结果",
-    "paymentPendingTimeout": "还没有确认到付款。已付款请不要重复支付，稍后点「刷新支付结果」；如果一直没有开通，请发邮件到 support@zenstory.ai 并附上订单号。",
+    "paymentPendingTimeout": "还没有确认到付款。已付款请不要重复支付，稍后点「刷新支付结果」；如果一直没有开通，请发邮件到 {{supportEmail}} 并附上订单号。",
     "paymentFulfillmentRetrying": "付款已确认，Pro 还没开通",
-    "paymentFulfillmentRetryingHint": "请不要重复付款。稍后点「刷新支付结果」；如果一直没有开通，请发邮件到 support@zenstory.ai 并附上下方订单号。",
+    "paymentFulfillmentRetryingHint": "请不要重复付款。稍后点「刷新支付结果」；如果一直没有开通，请发邮件到 {{supportEmail}} 并附上下方订单号。",
     "paymentRedirecting": "正在前往支付宝…",
     "paymentRedirectingCard": "正在前往安全收银台…",
     "ctaProNeutral": "开通或续费 Pro",
@@ -136,6 +136,10 @@
     "proNoDailyLimit": "Pro 每天的 AI 消息不限条数。",
     "freeDailyMessageLimitHint": "免费用户每日最多 {{limit}} 条 AI 消息，北京时间次日 00:00 恢复。",
     "freeDailyMessageLimitHintLocal": "免费用户每日最多 {{limit}} 条 AI 消息，每天于当地时间 {{localTime}}（北京时间 00:00）恢复。",
+    "dailyWithLifetimeCap": "{{daily}}（共 {{lifetime}} 条）",
+    "freeDailyAndLifetimeLimitHint": "免费账号每日最多 {{limit}} 条、共 {{lifetimeLimit}} 条免费 AI 消息（已用 {{lifetimeUsed}}/{{lifetimeLimit}} 条），每日额度于北京时间次日 00:00 恢复。",
+    "freeDailyAndLifetimeLimitHintLocal": "免费账号每日最多 {{limit}} 条、共 {{lifetimeLimit}} 条免费 AI 消息（已用 {{lifetimeUsed}}/{{lifetimeLimit}} 条），每日额度于当地时间 {{localTime}}（北京时间 00:00）恢复。",
+    "freeLifetimeExhaustedHint": "免费账号的 {{lifetimeLimit}} 条 AI 写作体验已全部用完（当前 {{lifetimeUsed}}/{{lifetimeLimit}} 条）。开通 Pro 即可不限条数继续写作。",
     "monthlyQuotaResetHint": "每月额度于北京时间每月 1 日 00:00 重置。",
     "availableWithPro": "Pro 可用",
     "metricAiConversations": "每日 AI 消息",
@@ -218,7 +222,8 @@
   "ideaQuota": {
     "descriptionOnDay": "北京时间 {{day}} 00:00 恢复。你的想法还留在输入框里，到时点「开始创作」就能接着写。想现在就写，可以开通 Pro，AI 消息不限条数。",
     "descriptionTomorrow": "北京时间明天 00:00 恢复。你的想法还留在输入框里，到时点「开始创作」就能接着写。想现在就写，可以开通 Pro，AI 消息不限条数。",
-    "descriptionLocal": "北京时间 {{day}} 00:00 恢复，也就是你那里的 {{local}}。你的想法还留在输入框里，到时点「开始创作」就能接着写。想现在就写，可以开通 Pro，AI 消息不限条数。"
+    "descriptionLocal": "北京时间 {{day}} 00:00 恢复，也就是你那里的 {{local}}。你的想法还留在输入框里，到时点「开始创作」就能接着写。想现在就写，可以开通 Pro，AI 消息不限条数。",
+    "descriptionLifetime": "你的想法还留在输入框里。开通 Pro 即可不限条数继续写作，已有作品与导出仍可随时使用。"
   },
   "inspirations": {
     "featured": "精选灵感",
@@ -263,7 +268,7 @@
   },
   "common": {
     "loading": "加载中…",
-    "appName": "ZenStory",
+    "appName": "ZhiMo Story",
     "slogan": "让 AI 成为你的创作伙伴",
     "createButton": "开始创作",
     "creatingProject": "正在创建项目…",

@@ -1,4 +1,4 @@
-"""User-facing Zpay & Creem checkout and payment notification endpoints."""
+"""User-facing checkout and payment notification endpoints."""
 
 import logging
 from datetime import datetime
@@ -9,12 +9,15 @@ from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import Session
 
-from config.payment_settings import get_creem_settings, get_payment_settings
+from config.payment_settings import get_creem_settings, get_payment_settings, get_yiyunpay_settings
 from database import get_session
 from middleware.rate_limit import check_rate_limit
 from models.entities import User
+from models.payment import PaymentOrder
 from services.core.auth_service import get_current_active_user
 from services.subscription.creem_service import creem_service
+from services.subscription.payment_fulfillment import SyncOutcome
+from services.subscription.yiyunpay_service import yiyunpay_service
 from services.subscription.zpay_service import (
     CallbackError,
     PaymentError,
@@ -81,9 +84,16 @@ def sync_error_status(exc: PaymentSyncError) -> int:
     return SYNC_ERROR_STATUS.get(exc.reason, status.HTTP_409_CONFLICT)
 
 
+class PaymentMethodOption(BaseModel):
+    method: Literal["alipay", "card"]
+    provider: Literal["yiyunpay", "creem"]
+    currency: Literal["CNY", "USD"]
+
+
 class PaymentOptionsResponse(BaseModel):
     enabled: bool
     payment_methods: list[Literal["alipay", "card"]]
+    methods: list[PaymentMethodOption] | None = None
 
 
 class PaymentOrderCreateRequest(BaseModel):
@@ -132,18 +142,25 @@ class PaymentOrderCreateResponse(BaseModel):
     checkout: CheckoutResponse
 
 
-@router.get("/options", response_model=PaymentOptionsResponse)
+@router.get("/options", response_model=PaymentOptionsResponse, response_model_exclude_none=True)
 def get_payment_options():
-    zpay_enabled = get_payment_settings().checkout_enabled
+    yiyunpay = get_yiyunpay_settings()
+    alipay_enabled = yiyunpay.checkout_enabled if yiyunpay.enabled else get_payment_settings().checkout_enabled
     creem_enabled = get_creem_settings().checkout_enabled
     payment_methods: list[Literal["alipay", "card"]] = []
-    if zpay_enabled:
+    if alipay_enabled:
         payment_methods.append("alipay")
     if creem_enabled:
         payment_methods.append("card")
+    methods = None
+    if yiyunpay.enabled and alipay_enabled:
+        methods = [PaymentMethodOption(method="alipay", provider="yiyunpay", currency="CNY")]
+        if creem_enabled:
+            methods.append(PaymentMethodOption(method="card", provider="creem", currency="USD"))
     return {
         "enabled": bool(payment_methods),
         "payment_methods": payment_methods,
+        "methods": methods,
     }
 
 
@@ -179,15 +196,18 @@ def create_payment_order(
                 upgrade_source=payload.upgrade_source,
             )
         else:
-            order, checkout = zpay_service.create_order(
-                session,
-                user_id=current_user.id,
-                plan_name=payload.plan_name,
-                cycle=payload.cycle,
-                payment_method=payload.payment_method,
-                settings=get_payment_settings(),
-                upgrade_source=payload.upgrade_source,
-            )
+            yiyunpay = get_yiyunpay_settings()
+            order_args = {
+                "user_id": current_user.id,
+                "plan_name": payload.plan_name,
+                "cycle": payload.cycle,
+                "payment_method": payload.payment_method,
+                "upgrade_source": payload.upgrade_source,
+            }
+            if yiyunpay.enabled:
+                order, checkout = yiyunpay_service.create_order(session, settings=yiyunpay, **order_args)
+            else:
+                order, checkout = zpay_service.create_order(session, settings=get_payment_settings(), **order_args)
     except PaymentError as exc:
         unavailable = str(exc) == "Online payment is unavailable"
         raise HTTPException(
@@ -219,6 +239,16 @@ def get_payment_order(
     return order_to_dict(_get_own_order_or_404(session, current_user, out_trade_no))
 
 
+def sync_provider_order(session: Session, order: PaymentOrder) -> SyncOutcome:
+    if order.provider == "creem":
+        return creem_service.sync_order(session, order, get_creem_settings())
+    if order.provider == "yiyunpay":
+        return yiyunpay_service.sync_order(session, order, get_yiyunpay_settings())
+    if order.provider == "zpay":
+        return zpay_service.sync_order(session, order, get_payment_settings())
+    raise PaymentSyncError("not_configured")
+
+
 @router.post("/orders/{out_trade_no}/sync", response_model=PaymentOrderResponse)
 def sync_payment_order(
     out_trade_no: str,
@@ -242,10 +272,7 @@ def sync_payment_order(
     order = _get_own_order_or_404(session, current_user, out_trade_no)
     order_id = order.id
     try:
-        if order.provider == "creem":
-            creem_service.sync_order(session, order, get_creem_settings())
-        else:
-            zpay_service.sync_order(session, order, get_payment_settings())
+        sync_provider_order(session, order)
     except PaymentSyncError as exc:
         log_sync_failure(exc, out_trade_no=out_trade_no, actor="user")
         raise HTTPException(
@@ -254,16 +281,16 @@ def sync_payment_order(
     return order_to_dict(zpay_service.reload_order(session, order_id))
 
 
-def _log_callback_rejection(exc: CallbackError, params: dict[str, str]) -> None:
+def _log_callback_rejection(exc: CallbackError, params: dict[str, str], provider: str = "Zpay") -> None:
     fields = {"reason": exc.reason, **callback_log_fields(params)}
     if exc.reason == "fulfillment_failed":
         logger.exception(
-            "Zpay callback could not grant the subscription",
+            f"{provider} callback could not grant the subscription",
             extra={"custom_fields": fields},
         )
         return
     level = logging.ERROR if exc.reason in ALERTING_CALLBACK_REASONS else logging.WARNING
-    log_with_context(logger, level, "Zpay callback rejected", **fields)
+    log_with_context(logger, level, f"{provider} callback rejected", **fields)
 
 
 @router.get("/zpay/notify", response_class=PlainTextResponse)
@@ -278,6 +305,20 @@ def zpay_notify(request: Request, session: Session = Depends(get_session)):
         success = zpay_service.fulfill_callback(session, params, get_payment_settings())
     except CallbackError as exc:
         _log_callback_rejection(exc, params)
+        return PlainTextResponse("fail")
+    return PlainTextResponse("success" if success else "fail")
+
+
+@router.get("/yiyunpay/notify", response_class=PlainTextResponse)
+def yiyunpay_notify(request: Request, session: Session = Depends(get_session)):
+    items = request.query_params.multi_items()
+    params = dict(items)
+    try:
+        if len(items) != len(params):
+            raise CallbackError("duplicate_query_keys")
+        success = yiyunpay_service.fulfill_callback(session, params, get_yiyunpay_settings())
+    except CallbackError as exc:
+        _log_callback_rejection(exc, {}, provider="Yiyunpay")
         return PlainTextResponse("fail")
     return PlainTextResponse("success" if success else "fail")
 

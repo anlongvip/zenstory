@@ -48,7 +48,7 @@ export function AppUpdatePrompt() {
         <RefreshCw className="h-4 w-4" aria-hidden="true" />
       </span>
       <div className="min-w-0 flex-1">
-        <p className="text-sm font-semibold leading-5">{t("appUpdate.title", "ZenStory 已更新")}</p>
+        <p className="text-sm font-semibold leading-5">{t("appUpdate.title", "ZhiMo Story 已更新")}</p>
         <p className="mt-0.5 text-sm leading-5 text-[hsl(var(--text-secondary))]">
           {required
             ? t("appUpdate.requiredDescription", "需要刷新页面才能继续加载。如有正在编辑的内容，建议先保存。")

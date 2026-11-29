@@ -120,7 +120,7 @@
     "primaryCta": "免费创建项目",
     "free": {
       "badge": "免费",
-      "title": "3 条 AI 消息/天",
+      "title": "每日 3 条 · 共 12 条免费 AI 消息",
       "desc": "大纲、角色卡和正文放在同一项目里管理。"
     },
     "pro": {
@@ -135,7 +135,7 @@
     "button": "免费创建项目"
   },
   "footer": {
-    "copyright": "© {{year}} ZenStory AI",
+    "copyright": "© {{year}} ZhiMo Story · 基于 ZenStory（AGPL-3.0）",
     "tagline": "陪你从灵感到完稿的 AI 写作工作台"
   },
   "preview": {

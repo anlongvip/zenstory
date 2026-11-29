@@ -1,20 +1,20 @@
 # Frequently asked questions
 
-New to ZenStory? Start with the [Interface overview](../user-guide/interface-overview.md) to get oriented.
+New to ZhiMo Story? Start with the [Interface overview](../user-guide/interface-overview.md) to get oriented.
 
 ## Account and plans
 
 ### What if I forget my password?
 
-Click **Forgot password?** on the sign-in page, enter your registered email to receive a 6-digit verification code, and set a new password within 10 minutes. Accounts created with Google sign-in can also set a password this way. If you cannot receive the code, email [support@zenstory.ai](mailto:support@zenstory.ai). See [Registration and sign-in](../getting-started/installation.md).
+Click **Forgot password?** on the sign-in page, enter your registered email to receive a 6-digit verification code, and set a new password within 10 minutes. Accounts created with Google sign-in can also set a password this way. If you cannot receive the code, email [admin@zhimo.pro](mailto:admin@zhimo.pro). See [Registration and sign-in](../getting-started/installation.md).
 
 ### What is included on the Free plan?
 
-Free accounts get **3 AI messages per day** (resetting at 00:00 Beijing time, UTC+8), **3 active projects**, **3 custom skills**, **10 manual history versions per file**, and full TXT export. Reference novel breakdowns are a Pro feature, though eligible Free accounts can run **1 one-time free trial** on the first 3 chapters (up to 15,000 characters) of a `.txt` novel. See [Plans and benefits](../user-guide/billing-benefits.md).
+Free accounts get **12 free AI messages total**, up to **3 per day** (the daily cap resets at 00:00 Beijing time, UTC+8, and stops resetting once all 12 messages are used), **3 active projects**, **3 custom skills**, **10 manual history versions per file**, and full TXT export. Reference novel breakdowns are a Pro feature, though eligible Free accounts can run **1 one-time free trial** on the first 3 chapters (up to 15,000 characters) of a `.txt` novel. See [Plans and benefits](../user-guide/billing-benefits.md).
 
 ### I completed payment—why hasn't Pro activated yet?
 
-Wait a moment after returning from checkout and refresh **Plans & Benefits** to check your plan status and expiration date. Do not submit a duplicate payment. If your payment went through and Pro still has not activated after a few minutes, keep your order details and email [support@zenstory.ai](mailto:support@zenstory.ai).
+Wait a moment after returning from checkout and refresh **Plans & Benefits** to check your plan status and expiration date. Do not submit a duplicate payment. If your payment went through and Pro still has not activated after a few minutes, keep your order details and email [admin@zhimo.pro](mailto:admin@zhimo.pro).
 
 ## Writing and files
 
@@ -40,15 +40,15 @@ To rename a file, edit the title bar at the top of the editor and let it save. F
 
 ### Is there a trash bin for deleted files or projects?
 
-ZenStory does not have a standalone trash panel for manual deletions. However, if a file was deleted by the AI during chat, its deletion card in chat provides a one-click **Restore** button; and if a chapter was overwritten by an edit, you can roll back via **Undo** on the chat card or from **History** ([Version history](../user-guide/version-history.md)). Avoid deleting real work just to test recovery.
+ZhiMo Story does not have a standalone trash panel for manual deletions. However, if a file was deleted by the AI during chat, its deletion card in chat provides a one-click **Restore** button; and if a chapter was overwritten by an edit, you can roll back via **Undo** on the chat card or from **History** ([Version history](../user-guide/version-history.md)). Avoid deleting real work just to test recovery.
 
 ### Does whole-work export back up my entire project?
 
-**Export whole work (TXT)** (or **Export whole script (TXT)**) merges and downloads saved `draft` and `script` files only. Outlines, character sheets, worldbuilding notes, materials, chat threads, AI Memory, and version history are not included in whole-work export—open important planning files and click **More Actions → Download current file (TXT)** to keep local copies separately. See [Export your manuscript](../user-guide/export.md).
+**Export whole work (TXT)** (or **Export whole script (TXT)**) merges and downloads saved `draft` and `script` files only. Outlines, character sheets, worldbuilding notes, materials, chat threads, AI Memory, and version history are not included in whole-work export—open any individual planning file in the editor and copy it directly to keep a local copy. See [Export your manuscript](../user-guide/export.md).
 
 ### Can I write offline?
 
-Cloud saving and AI chat require an internet connection. While the browser caches unsaved edits in a single open file temporarily, ZenStory is not a full offline editor. If you plan to write without internet access, export your manuscript first, work locally, and paste revised passages back once you are online.
+Cloud saving and AI chat require an internet connection. While the browser caches unsaved edits in a single open file temporarily, ZhiMo Story is not a full offline editor. If you plan to write without internet access, export your manuscript first, work locally, and paste revised passages back once you are online.
 
 ## Skills and materials
 
@@ -68,8 +68,8 @@ The **Inspirations** tab on the dashboard is still under development and marked 
 
 ### Can other users see the novels or materials I upload?
 
-No. Both your account's Materials Library and each project's `Materials` folder are private to your account. When you attach materials or send messages, the AI processes that text to fulfill your request—see the [Privacy Policy](https://zenstory.ai/privacy-policy) for full data handling details. Before publishing a custom skill to **Discover**, double-check that its instructions and resource files contain no private manuscript excerpts.
+No. Both your account's Materials Library and each project's `Materials` folder are private to your account. When you attach materials or send messages, the AI processes that text to fulfill your request—see the [Privacy Policy](/privacy-policy) for full data handling details. Before publishing a custom skill to **Discover**, double-check that its instructions and resource files contain no private manuscript excerpts.
 
 ### How do I report a bug or get help?
 
-Use the feedback entry inside the app or email [support@zenstory.ai](mailto:support@zenstory.ai) with the error message, steps to reproduce, approximate time, and browser version. Redact private manuscript text and never include passwords or verification codes in screenshots.
+Use the feedback entry inside the app or email [admin@zhimo.pro](mailto:admin@zhimo.pro) with the error message, steps to reproduce, approximate time, and browser version. Redact private manuscript text and never include passwords or verification codes in screenshots.

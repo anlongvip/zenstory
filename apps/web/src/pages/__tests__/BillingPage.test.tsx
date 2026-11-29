@@ -282,7 +282,7 @@ describe('BillingPage', () => {
     expect(help).not.toHaveAttribute('open')
     fireEvent.click(within(help).getByText('帮助与支持'))
     expect(screen.queryByRole('button', { name: 'Redeem Code' })).not.toBeInTheDocument()
-    expect(within(help).getByRole('link', { name: 'support@zenstory.ai' })).toHaveAttribute('href', 'mailto:support@zenstory.ai')
+    expect(within(help).getByRole('link', { name: 'admin@zhimo.pro' })).toHaveAttribute('href', 'mailto:admin@zhimo.pro')
     expect(screen.queryByText('Redeem modal')).not.toBeInTheDocument()
   })
 

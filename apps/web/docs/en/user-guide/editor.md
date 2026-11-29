@@ -33,11 +33,11 @@ When a file is open, the editor consists of three parts:
 
 ### 2. Local draft protection across reloads and disconnects
 
-If a tab closes, reloads, or loses connection before your latest edits are saved to the cloud, ZenStory stores an unsaved draft snapshot in `localStorage` scoped to your account, project, and file:
+If a tab closes, reloads, or loses connection before your latest edits are saved to the cloud, ZhiMo Story stores an unsaved draft snapshot in `localStorage` scoped to your account, project, and file:
 
 - **When the cloud file is unchanged**: Reopening the file restores your unsaved text automatically and shows a **Restored your last unsaved draft** banner at the top. Keep typing or click **Save** to save it to the cloud, or click **Discard draft** on the banner to revert to the cloud copy.
-- **When the cloud file has a newer version**: If the AI or another device updated the file while you were away, ZenStory never overwrites the newer cloud copy automatically. Instead, it displays the latest cloud version and shows a **Found an unsaved draft, and this file has a newer version** banner so you can choose **Use draft** or **Discard draft**.
-- **When the file updates while you are typing**: If the AI or another tab saves a new version while you have unsaved edits open, ZenStory preserves every word you typed and opens a side-by-side comparison (your text on the left, the merged server version on the right, with any overlapping edits defaulting to keep your words) so you can review each change and click **Finish Review**.
+- **When the cloud file has a newer version**: If the AI or another device updated the file while you were away, ZhiMo Story never overwrites the newer cloud copy automatically. Instead, it displays the latest cloud version and shows a **Found an unsaved draft, and this file has a newer version** banner so you can choose **Use draft** or **Discard draft**.
+- **When the file updates while you are typing**: If the AI or another tab saves a new version while you have unsaved edits open, ZhiMo Story preserves every word you typed and opens a side-by-side comparison (your text on the left, the merged server version on the right, with any overlapping edits defaulting to keep your words) so you can review each change and click **Finish Review**.
 
 ## 3. Quoting passages and Humanize
 

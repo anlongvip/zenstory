@@ -118,7 +118,7 @@ def test_reminds_paying_authors_three_days_before_and_one_day_after_expiry(db_se
     assert result.stages["before_expiry"].sent == 1
     assert result.stages["after_expiry"].sent == 2
     before = sent["ends_soon@example.com"]
-    assert before["subject"] == "你的 ZenStory Pro 将在11月7日到期"
+    assert before["subject"] == "你的 ZhiMo Story Pro 将在11月7日到期"
     assert f"{APP}/dashboard/billing?plan=pro&amp;source=renewal_email" in before["html"]
     assert before["reply_to"] == email_client.RENEWAL_REPLY_TO
 
@@ -177,7 +177,7 @@ def test_english_readers_get_the_english_email(db_session, pro, sender):
 
     run(db_session)
 
-    assert sender.call_args.args[0]["subject"] == "Your ZenStory Pro ends on November 7"
+    assert sender.call_args.args[0]["subject"] == "Your ZhiMo Story Pro ends on November 7"
 
 
 def test_null_ui_language_infers_english_for_usd_creem_orders_and_keeps_zh_for_cny(db_session, pro, sender):
@@ -221,8 +221,8 @@ def test_null_ui_language_infers_english_for_usd_creem_orders_and_keeps_zh_for_c
     run(db_session)
 
     sent = recipients(sender)
-    assert sent["usd_buyer@example.com"]["subject"] == "Your ZenStory Pro ends on November 7"
+    assert sent["usd_buyer@example.com"]["subject"] == "Your ZhiMo Story Pro ends on November 7"
     # Saved ui_language takes priority over order currency.
-    assert sent["zh_pref_usd@example.com"]["subject"] == "你的 ZenStory Pro 将在11月7日到期"
+    assert sent["zh_pref_usd@example.com"]["subject"] == "你的 ZhiMo Story Pro 将在11月7日到期"
     # Legacy CNY/Alipay orders with NULL ui_language stay Chinese.
-    assert sent["legacy_cny@example.com"]["subject"] == "你的 ZenStory Pro 将在11月7日到期"
+    assert sent["legacy_cny@example.com"]["subject"] == "你的 ZhiMo Story Pro 将在11月7日到期"

@@ -10,6 +10,7 @@ import resend
 from email_validator import validate_email
 from resend.exceptions import ValidationError
 
+from config.branding import BRAND_NAME, SUPPORT_EMAIL
 from utils.logger import get_logger, log_with_context
 
 logger = get_logger(__name__)
@@ -53,40 +54,40 @@ _EMAIL_CONTENT: dict[str, dict[str, dict[str, str]]] = {
         "en": {
             "title": "Verify Your Email",
             "greeting": "Hi there,",
-            "instruction": "Thanks for signing up for ZenStory. Please enter the verification code below to complete your registration:",
+            "instruction": f"Thanks for signing up for {BRAND_NAME}. Please enter the verification code below to complete your registration:",
             "warning": "This code will expire in {expiry} minutes. If you didn't request this code, you can safely ignore this email.",
-            "support": "Need help? Please visit zenstory.ai.",
-            "footer": "© 2026 ZenStory · zenstory.ai",
-            "unsubscribe": "You're receiving this email because you signed up for ZenStory.",
+            "support": f"Need help? Email {SUPPORT_EMAIL}.",
+            "footer": f"© 2026 {BRAND_NAME}",
+            "unsubscribe": f"You're receiving this email because you signed up for {BRAND_NAME}.",
         },
         "zh": {
             "title": "验证您的邮箱",
             "greeting": "您好，",
-            "instruction": "感谢您注册 ZenStory。请输入下方的验证码完成注册流程：",
+            "instruction": f"感谢您注册 {BRAND_NAME}。请输入下方的验证码完成注册流程：",
             "warning": "此验证码将在 {expiry} 分钟后过期。如果您没有请求此验证码，请忽略此邮件。",
-            "support": "需要帮助？请访问 zenstory.ai。",
-            "footer": "© 2026 ZenStory · zenstory.ai",
-            "unsubscribe": "您收到此邮件是因为您注册了 ZenStory 账号。",
+            "support": f"需要帮助？发邮件给 {SUPPORT_EMAIL}。",
+            "footer": f"© 2026 {BRAND_NAME}",
+            "unsubscribe": f"您收到此邮件是因为您注册了 {BRAND_NAME} 账号。",
         },
     },
     EMAIL_PURPOSE_PASSWORD_RESET: {
         "en": {
-            "title": "Reset your ZenStory password",
+            "title": f"Reset your {BRAND_NAME} password",
             "greeting": "Hi there,",
-            "instruction": "Someone asked to reset the password for this ZenStory account. Enter this code on the reset page to set a new password:",
+            "instruction": f"Someone asked to reset the password for this {BRAND_NAME} account. Enter this code on the reset page to set a new password:",
             "warning": "The code expires in {expiry} minutes and works once. If this wasn't you, just ignore this email. Your password stays the same.",
-            "support": "Need help? Email support@zenstory.ai.",
-            "footer": "© 2026 ZenStory · zenstory.ai",
-            "unsubscribe": "You're receiving this email because a password reset was requested for your ZenStory account.",
+            "support": f"Need help? Email {SUPPORT_EMAIL}.",
+            "footer": f"© 2026 {BRAND_NAME}",
+            "unsubscribe": f"You're receiving this email because a password reset was requested for your {BRAND_NAME} account.",
         },
         "zh": {
-            "title": "重设你的 ZenStory 密码",
+            "title": f"重设你的 {BRAND_NAME} 密码",
             "greeting": "你好，",
-            "instruction": "有人申请重设这个 ZenStory 账号的密码。在重设页面输入下面的验证码，就可以设置新密码：",
+            "instruction": f"有人申请重设这个 {BRAND_NAME} 账号的密码。在重设页面输入下面的验证码，就可以设置新密码：",
             "warning": "验证码 {expiry} 分钟内有效，只能用一次。如果不是你本人操作，忽略这封邮件即可，密码不会改变。",
-            "support": "需要帮助？发邮件给 support@zenstory.ai。",
-            "footer": "© 2026 ZenStory · zenstory.ai",
-            "unsubscribe": "你收到这封邮件，是因为有人为你的 ZenStory 账号申请了重设密码。",
+            "support": f"需要帮助？发邮件给 {SUPPORT_EMAIL}。",
+            "footer": f"© 2026 {BRAND_NAME}",
+            "unsubscribe": f"你收到这封邮件，是因为有人为你的 {BRAND_NAME} 账号申请了重设密码。",
         },
     },
 }
@@ -142,7 +143,7 @@ async def send_verification_email(
                             <!-- Logo -->
                             <tr>
                                 <td style="padding-bottom:40px;">
-                                    <span style="font-size:20px;font-weight:600;color:#1a1a1a;letter-spacing:-0.3px;">ZenStory</span>
+                                    <span style="font-size:20px;font-weight:600;color:#1a1a1a;letter-spacing:-0.3px;">{BRAND_NAME}</span>
                                 </td>
                             </tr>
 
@@ -204,7 +205,8 @@ async def send_verification_email(
 
         # Send email using Resend
         params = {
-            "from": f"ZenStory <{RESEND_FROM_EMAIL}>",
+            "from": f"{BRAND_NAME} <{RESEND_FROM_EMAIL}>",
+            "reply_to": SUPPORT_EMAIL,
             "to": [validate_email(email, check_deliverability=False).ascii_email or email],
             "subject": email_content['title'],
             "html": html_content,
@@ -257,35 +259,35 @@ async def send_verification_email(
 
 RENEWAL_STAGE_BEFORE_EXPIRY = "before_expiry"
 RENEWAL_STAGE_AFTER_EXPIRY = "after_expiry"
-RENEWAL_REPLY_TO = os.getenv("RENEWAL_REPLY_TO_EMAIL", "support@zenstory.ai")
+RENEWAL_REPLY_TO = os.getenv("RENEWAL_REPLY_TO_EMAIL", SUPPORT_EMAIL)
 
 # Only subscription facts go into these emails: never project names, word
 # counts or anything else the author wrote.
 _RENEWAL_CONTENT: dict[str, dict[str, dict[str, str]]] = {
     RENEWAL_STAGE_BEFORE_EXPIRY: {
         "en": {
-            "subject": "Your ZenStory Pro ends on {date}",
-            "body": "Your ZenStory Pro ends on {date}. Your account then moves to the Free plan with 3 AI messages a day, and all your projects and files stay ready to open and edit.",
+            "subject": f"Your {BRAND_NAME} Pro ends on {{date}}",
+            "body": f"Your {BRAND_NAME} Pro ends on {{date}}. After that, Free plan limits apply. Your existing projects and files stay available to open and edit.",
             "renewal": "If you renew before then, the new 30 days start on {date}.",
             "action": "Renew Pro",
         },
         "zh": {
-            "subject": "你的 ZenStory Pro 将在{date}到期",
-            "body": "你的 ZenStory Pro 将在{date}到期。到期后账号回到免费版，每天可以发 3 条 AI 消息，已有的作品和文件都会保留，照常可以打开和编辑。",
+            "subject": f"你的 {BRAND_NAME} Pro 将在{{date}}到期",
+            "body": f"你的 {BRAND_NAME} Pro 将在{{date}}到期。到期后适用免费版额度，已有作品和文件都会保留，照常可以打开和编辑。",
             "renewal": "到期前续费，新的 30 天从{date}接着算。",
             "action": "续费 Pro",
         },
     },
     RENEWAL_STAGE_AFTER_EXPIRY: {
         "en": {
-            "subject": "Your ZenStory Pro has ended",
-            "body": "Your ZenStory Pro ended on {date}. Your account is now on the Free plan with 3 AI messages a day, and all your projects and files are still there to open and edit.",
+            "subject": f"Your {BRAND_NAME} Pro has ended",
+            "body": f"Your {BRAND_NAME} Pro ended on {{date}}. Free plan limits now apply. Your existing projects and files stay available to open and edit.",
             "renewal": "If you renew, Pro runs for 30 days from the day you pay.",
             "action": "Renew Pro",
         },
         "zh": {
-            "subject": "你的 ZenStory Pro 已到期",
-            "body": "你的 ZenStory Pro 已在{date}到期。账号现在是免费版，每天可以发 3 条 AI 消息，作品和文件都还在，照常可以打开和编辑。",
+            "subject": f"你的 {BRAND_NAME} Pro 已到期",
+            "body": f"你的 {BRAND_NAME} Pro 已在{{date}}到期。现在适用免费版额度，作品和文件都还在，照常可以打开和编辑。",
             "renewal": "重新开通后，Pro 从付款当天起算 30 天。",
             "action": "重新开通 Pro",
         },
@@ -295,11 +297,11 @@ _RENEWAL_CONTENT: dict[str, dict[str, dict[str, str]]] = {
 _RENEWAL_SHARED: dict[str, dict[str, str]] = {
     "en": {
         "greeting": "Hi there,",
-        "reason": "You're receiving this email because your ZenStory account has Pro.",
+        "reason": f"You're receiving this email because your {BRAND_NAME} account has Pro.",
     },
     "zh": {
         "greeting": "你好，",
-        "reason": "你收到这封邮件，是因为你的 ZenStory 账号开通了 Pro。",
+        "reason": f"你收到这封邮件，是因为你的 {BRAND_NAME} 账号开通了 Pro。",
     },
 }
 
@@ -347,7 +349,7 @@ def send_renewal_reminder_email(
             <tr>
                 <td style="padding:48px 24px;">
                     <table role="presentation" cellspacing="0" cellpadding="0" border="0" width="100%" style="max-width:480px;margin:0 auto;">
-                        <tr><td style="padding-bottom:40px;"><span style="font-size:20px;font-weight:600;color:#1a1a1a;letter-spacing:-0.3px;">ZenStory</span></td></tr>
+                        <tr><td style="padding-bottom:40px;"><span style="font-size:20px;font-weight:600;color:#1a1a1a;letter-spacing:-0.3px;">{BRAND_NAME}</span></td></tr>
                         <tr><td style="padding-bottom:24px;"><p style="margin:0;font-size:15px;color:#1a1a1a;">{escape(shared['greeting'])}</p></td></tr>
                         <tr><td style="padding-bottom:16px;"><p {paragraph}>{escape(content['body'].format(date=shown_date))}</p></td></tr>
                         <tr><td style="padding-bottom:32px;"><p {paragraph}>{escape(content['renewal'].format(date=shown_date))}</p></td></tr>
@@ -359,7 +361,7 @@ def send_renewal_reminder_email(
                         <tr><td style="padding-bottom:24px;"><div style="height:1px;background-color:#eeeeee;"></div></td></tr>
                         <tr>
                             <td>
-                                <p style="margin:0 0 8px 0;font-size:13px;color:#999999;">© 2026 ZenStory · zenstory.ai</p>
+                                <p style="margin:0 0 8px 0;font-size:13px;color:#999999;">© 2026 {BRAND_NAME}</p>
                                 <p style="margin:0;font-size:12px;color:#cccccc;">{escape(shared['reason'])}</p>
                             </td>
                         </tr>
@@ -372,7 +374,7 @@ def send_renewal_reminder_email(
     """
 
     params = {
-        "from": f"ZenStory <{RESEND_FROM_EMAIL}>",
+        "from": f"{BRAND_NAME} <{RESEND_FROM_EMAIL}>",
         "to": [validate_email(email, check_deliverability=False).ascii_email or email],
         "reply_to": RENEWAL_REPLY_TO,
         "subject": subject,

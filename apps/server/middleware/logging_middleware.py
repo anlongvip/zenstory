@@ -210,6 +210,7 @@ class LoggingMiddleware:
         query_params = sanitize_query_params(request.query_params.multi_items())
         is_payment_callback = request.url.path in {
             "/api/v1/payments/zpay/notify",
+            "/api/v1/payments/yiyunpay/notify",
             "/api/v1/payments/creem/webhook",
         }
         if is_payment_callback:

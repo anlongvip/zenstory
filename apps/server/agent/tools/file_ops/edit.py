@@ -316,6 +316,7 @@ EDIT_ERROR_INVALID_READ_RANGE = "invalid_read_range"
 EDIT_ERROR_SKILL_NOT_FOUND = "skill_not_found"
 EDIT_ERROR_SKILL_RESOURCE_NOT_FOUND = "skill_resource_not_found"
 EDIT_ERROR_SKILL_LIMIT_EXCEEDED = "skill_limit_exceeded"
+EDIT_ERROR_PROJECT_FIELD_TOO_LONG = "project_field_too_long"
 
 EDIT_ERROR_USER_MESSAGES: dict[str, str] = {
     EDIT_ERROR_ANCHOR_NOT_FOUND: "未在原文中找到对应段落，文件未改动。",
@@ -336,6 +337,7 @@ EDIT_ERROR_USER_MESSAGES: dict[str, str] = {
     EDIT_ERROR_SKILL_NOT_FOUND: "未找到已启用的目标技能。",
     EDIT_ERROR_SKILL_RESOURCE_NOT_FOUND: "未找到该技能对应的参考资料。",
     EDIT_ERROR_SKILL_LIMIT_EXCEEDED: "本轮加载的技能数量已达上限。",
+    EDIT_ERROR_PROJECT_FIELD_TOO_LONG: "项目信息超出字数上限，未保存。",
 }
 EDIT_ERROR_GENERIC_USER_MESSAGE = "此次修改未能生效，文件未改动。"
 
@@ -1465,16 +1467,16 @@ class FileEditor:
                     for k, v in edit.items()
                 }
                 # Normalize common field aliases BEFORE op inference so omitted-op edits
-                # using old_text/new_text or from/to still infer op=replace cleanly.
+                # using old_text/new_text, oldText/newText, or from/to still infer op=replace cleanly.
                 # Check `is None` so explicit JSON null canonical keys still fall back while
                 # preserving `new=""` deletions.
                 if edit.get("old") is None:
-                    for alias in ("old_text", "from"):
+                    for alias in ("old_text", "oldText", "from"):
                         if isinstance(edit.get(alias), str):
                             edit["old"] = edit[alias]
                             break
                 if edit.get("new") is None:
-                    for alias in ("new_text", "to"):
+                    for alias in ("new_text", "newText", "to"):
                         if isinstance(edit.get(alias), str):
                             edit["new"] = edit[alias]
                             break
@@ -1528,6 +1530,16 @@ class FileEditor:
 
                 # Persist normalized op for subsequent logic
                 edit["op"] = op
+                # Normalize insert_* anchor aliases AFTER op normalization so omitted-op
+                # `{old, new}` replace inference above stays untouched.
+                if op in ("insert_after", "insert_before") and edit.get("anchor") is None:
+                    for alias in ("old", "old_text", "oldText", "target"):
+                        if isinstance(edit.get(alias), str):
+                            edit["anchor"] = edit[alias]
+                            warnings.append(
+                                f"Edit {i}: {op} 未提供 anchor，已使用 {alias} 字段作为插入锚点"
+                            )
+                            break
                 if (
                     exact_only
                     and active_spans is None
@@ -2509,9 +2521,9 @@ class FileEditor:
                 detail["new_preview"] = text_preview
 
     # replace 漏写 new 时可接受的替换文本键（模型常把 append 的 text 习惯带过来）。
-    _REPLACE_NEW_ALIASES = ("text", "content", "new_text", "replacement")
+    _REPLACE_NEW_ALIASES = ("text", "content", "new_text", "newText", "replacement")
     # append/prepend/insert_* 漏写 text 时可接受的写入文本键。
-    _INSERT_TEXT_ALIASES = ("new", "new_text", "replacement")
+    _INSERT_TEXT_ALIASES = ("new", "new_text", "newText", "replacement")
 
     def _run_single_edit_attempt(
         self,

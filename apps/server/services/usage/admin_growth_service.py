@@ -33,7 +33,7 @@ from services.usage.pricing import beijing_day_bucket_case
 
 GROWTH_DAYS = (7, 14, 30)
 GRANT_ACTIONS = ("created", "upgraded", "renewed")
-PAID_SOURCES = frozenset({"zpay", "creem"})
+PAID_SOURCES = frozenset({"zpay", "yiyunpay", "creem"})
 _PREV_BUCKET = "__previous__"
 
 
@@ -135,7 +135,7 @@ DEFINITIONS = {
     "cohort_activation_rate": "New-user cohort with a non-backfilled LLM usage event after signup, divided by new users; null when there are no signups.",
     "paid": "Payment orders with status=paid and paid_at in the period; pending, refunded, missing paid_at, and plan grants are excluded.",
     "signup_to_paid_rate": "Distinct new-user cohort members with a confirmed payment after signup, divided by new users; null when there are no signups.",
-    "grants": "Non-free subscription history events whose source is not a payment provider (zpay/creem); shown separately from revenue.",
+    "grants": "Non-free subscription history events whose source is not a payment provider; shown separately from revenue.",
 }
 
 

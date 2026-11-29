@@ -1,6 +1,6 @@
 # Materials Library
 
-ZenStory provides two distinct places for reference materials:
+ZhiMo Story provides two distinct places for reference materials:
 
 - **Account Materials Library (Reference Library)**: Opened from **Materials** in the top dashboard navigation. Upload a `.txt` reference novel here to have the AI break it down into chapter summaries, characters, worldbuilding, special powers, storylines, plot points, and plotlines that you can browse and cite across all of your projects.
 - **Project `Materials` folder**: Located inside an individual project under **Files → Materials** (see [File tree and file management](file-tree.md)). Use this folder to upload plain-text reference notes scoped to that project (up to 2MB and 200,000 characters per file, free on all plans without running AI novel breakdown).
@@ -11,7 +11,7 @@ Note: To import **your own manuscript chapters** for continued writing, use **Ha
 
 Reference novel breakdowns are a Pro benefit, with a one-time free trial for Free accounts:
 
-- **Free (one-time 3-chapter trial)**: Each account includes **1 lifetime free trial** (**Try the first 3 chapters free** on the Materials page). When you upload a `.txt` novel, ZenStory retains and analyzes the **first 3 complete chapters** (up to **15,000 characters** in total). Submitting a trial permanently consumes the one-time trial (it is not restored on failure or deletion, and the free trial does not include a free retry; limited to one trial account per network per Beijing day). Completed trial results stay in your library permanently for reading and citing in chat.
+- **Free (one-time 3-chapter trial)**: Each account includes **1 lifetime free trial** (**Try the first 3 chapters free** on the Materials page). When you upload a `.txt` novel, ZhiMo Story retains and analyzes the **first 3 complete chapters** (up to **15,000 characters** in total). Submitting a trial permanently consumes the one-time trial (it is not restored on failure or deletion, and the free trial does not include a free retry; limited to one trial account per network per Beijing day). Completed trial results stay in your library permanently for reading and citing in chat.
 - **Pro (5 breakdowns per month)**: Pro includes **5** reference novel breakdowns per month (resetting at 00:00 Beijing time on the 1st of each month) for `.txt` books up to **20MB** and **300,000 characters**. Each upload or **Retry** uses 1 monthly breakdown; if a platform failure occurs, that breakdown is refunded automatically. Even after you use all 5 breakdowns for the month, previously analyzed novels remain available to read and cite.
 
 ## Prepare and upload a reference novel

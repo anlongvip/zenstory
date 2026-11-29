@@ -1,6 +1,6 @@
-# ZenStory 工作台文档
+# ZhiMo Story 工作台文档
 
-从第一份大纲到正文定稿与导出，在 [工作台](https://app.zenstory.ai/dashboard) 创作，在这里查阅操作说明，或按 `Ctrl/Cmd + K` 搜索功能关键词。
+从第一份大纲到正文定稿与导出，在 [工作台](/dashboard) 创作，在这里查阅操作说明，或按 `Ctrl/Cmd + K` 搜索功能关键词。
 
 ## 快速入门
 
@@ -27,7 +27,7 @@
 
 - [订阅权益](user-guide/billing-benefits.md)：免费版与 Pro 权益对比、额度重置时间、在线开通/续费与兑换码使用
 - [版本历史](user-guide/version-history.md)：查看单文件历史版本、对比任意两个版本差异并恢复旧内容
-- [导出正文](user-guide/export.md)：按章节顺序导出整本正文或整部剧本（TXT），或下载当前单个文件
+- [导出正文](user-guide/export.md)：按章节顺序导出整本正文或整部剧本（TXT）
 
 ## 进阶技巧
 
@@ -48,4 +48,4 @@
 - [常见问题排查](troubleshooting/common-issues.md)：登录验证、保存冲突、AI 生成中断、文件上传与小说拆解异常的处理步骤
 - [错误信息说明](troubleshooting/error-messages.md)：工作台常见错误提示的触发原因与解决办法
 
-遇到未保存或生成中断时，先保留当前文字再按故障排除步骤处理；仍需协助请联系 [support@zenstory.ai](mailto:support@zenstory.ai)。若需在 Claude Code、Codex、OpenClaw 等本地工具中通过 `zenstory` CLI 读写云端作品，可在工作台右上角**设置 → API 密钥**创建密钥，并参阅组织官网的 [ZenStory CLI 与写作技能指南](https://zenstory.ai/guides/)。
+遇到未保存或生成中断时，先保留当前文字再按故障排除步骤处理；仍需协助请联系 [admin@zhimo.pro](mailto:admin@zhimo.pro)。若需在 Claude Code、Codex、OpenClaw 等本地工具中通过 `zenstory` CLI 读写作品，可在工作台右上角**设置 → API 密钥**查看本实例的连接命令并创建密钥。

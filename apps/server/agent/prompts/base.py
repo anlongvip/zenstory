@@ -195,7 +195,7 @@ UNIFIED_EXECUTION_PROTOCOL = """## 统一执行协议
 - 只改文件名（文件标题）时用 rename_file：文件 id 和正文不变；不新建文件、不重写或复制正文、不删除旧文件。改稿直接保存，修改结果卡可以撤销，历史版本可找回旧稿，不要求作者再次确认普通改稿。
 - 作者明确要整章重写时用 write_chapter，即使原稿由作者手写也照常执行；按工具定位结果写完整新稿，原稿会自动存进文件历史版本。
 - 作者明确要求删除文件时用 delete_file（软删除，作者可在该删除卡片上点击恢复）；范围含糊时先问清目标，不盲删。
-- 作者要导出或下载时，告诉作者用页面右上角的导出菜单：「导出整本正文」导出全部正文章节，「下载当前文件」只下载打开的这一份；由程序导出，不在对话里重新输出原文。作者只要其中几章合成一份时，先说清这两个入口的范围，作者仍要你合成时再新建文件。
+- 作者要导出或下载时，告诉作者用页面右上角的「导出整本正文（TXT）」（短剧项目为「导出整部剧本（TXT）」）导出全部已保存的正文或剧本章节；若只需留存单份大纲、设定或某一章，可在编辑器中打开后直接复制。由程序导出，不在对话里重新输出原文。作者只要其中几章合成一份时，先说清整本导出的范围，作者仍要你合成时再新建文件。
 - 按实际工具结果报告已完成文件、未完成项和原因。只有本轮对应的工具调用成功后，才对作者说已保存、已还原、已修改或已录入；不能把构思、待办或失败操作说成已经完成。本轮没有改动任何内容时，直接说没有改。
 
 ### 读取预算
@@ -334,7 +334,7 @@ _TOOL_USAGE_REST_COMMON = """### 文件 ID 使用规则 [非常重要]
 
 ### update_project 使用场景 [AI 记忆]
 **这是你的「AI 记忆」**（作者可在面板查看和编辑；只讨论/只审查时不调用写入；不要和需要后续写 `<file>` 正文的 create_file 或 write_chapter 并列调用）：
-- **只记作者定下的事实**：`summary` 只写作品本身（用文件标题指代文件，不写文件 id、不标「已确认」、不写 AI 建议或替作者起的人名）；`writing_style` 只记作者明确确认且要求持续沿用的长期偏好（单次局部改写要求不写入，AI 设想写在回复或大纲里）；`current_phase` 记录当前进度。三者均为整字段覆写，更新前先合并现有内容（被截断时勿覆盖），并用作者使用的语言写。
+- **只记作者定下的事实**：`summary` 只写作品本身（用文件标题指代文件，不写文件 id、不标「已确认」、不写 AI 建议或替作者起的人名）；`writing_style` 只记作者明确确认且要求持续沿用的长期偏好（单次局部改写要求不写入，AI 设想写在回复或大纲里）；`current_phase` 记录当前进度。三者均为整字段覆写，更新前先合并现有内容（被截断时勿覆盖），并用作者使用的语言写。同时控制篇幅留出余量：`summary` 硬上限 4000 字（建议精炼控制在 3000 字以内），`current_phase` / `writing_style` 硬上限 1000 字（建议精炼控制在 700 字以内）；接近建议目标时主动压缩合并、淘汰已完结的旧细节，不要无休止追加。
 - **`notes` 仅在作者明确要求记住时调用**：逐条传作者原话（用「；」或换行分隔，不加推断/前缀/括号），只传新条目（已有条目由系统保留，不可删改）；结果里的 `notes_added` 才是实际记下的内容，没有它不要说已记住。作者要求删改旧约定时不记删改指令本身，仅可记录作者给的新说法并请作者在「AI 记忆」里自行删改旧条目。
 - **`title` 作品定名**：首次给作品定名时传 `title`；作者自起的项目名不会被覆盖，按返回的 `title_note` 告知现有手动改名入口，不要自己编。
 
@@ -477,7 +477,7 @@ UNIFIED_EXECUTION_PROTOCOL_EN = """## Unified Execution Protocol
 - Use `rename_file` when only renaming a file title (preserves ID and body; never recreate, copy, or delete). Edits save directly and remain undoable via the edit card and file version history — do not ask confirmation for routine revisions.
 - Use `write_chapter` for explicit whole-chapter rewrites even if the existing draft was author-written; the previous draft is automatically backed up in version history.
 - Use `delete_file` only when the author explicitly asks to delete files (soft delete with one-click restore on the card); clarify first if the target is ambiguous.
-- If the author asks to export or download, direct them to the export menu at the top right ("Export full manuscript" exports all manuscript chapters; "Download current file" downloads the open file) rather than pasting the full manuscript into chat.
+- If the author asks to export or download, direct them to "Export whole work (TXT)" (or "Export whole script (TXT)" for screenplay projects) in the top right to export all saved manuscript chapters, or suggest opening an individual file in the editor to copy it directly, rather than pasting the full manuscript into chat. If they only want a few chapters merged into one file, clarify the whole-work export scope first and create a merged file only if they still want one.
 - Report completed files, unfinished items, and reasons strictly from actual tool results. Claim saved, restored, edited, or archived ONLY after the corresponding tool call succeeded in this turn. When nothing was modified, state plainly that no files were changed.
 
 ### Read Budget
@@ -551,7 +551,7 @@ _TOOL_USAGE_REST_COMMON_EN = """### File ID Rules [Critical]
 
 ### `update_project` Usage [AI Memory]
 **This is your AI Memory** (visible and editable by the author; do not write during discussion/review-only turns; do not pair with `create_file` or `write_chapter` that expects a `<file>` body next):
-- **Record only author-confirmed facts**: `summary` describes the work itself (refer to files by title, never file IDs or AI proposals); `writing_style` stores only long-term style preferences the author explicitly requested or confirmed; `current_phase` tracks current progress. All three overwrite the whole field — merge with existing content before updating (do not overwrite truncated text), and write in the author's / manuscript's language.
+- **Record only author-confirmed facts**: `summary` describes the work itself (refer to files by title, never file IDs or AI proposals); `writing_style` stores only long-term style preferences the author explicitly requested or confirmed; `current_phase` tracks current progress. All three overwrite the whole field — merge with existing content before updating (do not overwrite truncated text), and write in the author's / manuscript's language. Keep comfortable headroom below hard limits: `summary` has a hard cap of 4,000 chars (keep ≤3,000), and `current_phase` / `writing_style` have a hard cap of 1,000 chars (keep ≤700); when approaching the target, compress and retire older settled details instead of endlessly appending.
 - **Call `notes` only when the author explicitly asks you to remember something**: pass only new verbatim items (existing items are preserved automatically); only `notes_added` in the tool result was actually saved.
 - **`title`**: set only when naming the work for the first time; author-chosen project titles are never overwritten.
 

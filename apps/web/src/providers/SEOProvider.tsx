@@ -3,6 +3,7 @@ import { useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { pageSEOConfig, defaultSEOConfig } from '../lib/seo-config';
 import type { SEOConfig } from '../types/seo';
+import { BRAND_MARK, BRAND_NAME } from '../config/brand';
 import { getPublicCanonicalUrl, isAppPath } from '../lib/site-domain';
 
 interface SEOContextType {
@@ -49,7 +50,7 @@ function resolvedOpenGraph(config: SEOConfig, pathname: string): SEOConfig['og']
     type: pathname === '/docs' || pathname.startsWith('/docs/') ? 'article' : 'website',
     title: config.title,
     description: config.description,
-    image: 'https://zenstory.ai/brand/zenstory-ai-mark.svg',
+    image: `${window.location.origin}${BRAND_MARK}`,
   };
 }
 
@@ -66,7 +67,7 @@ function getRouteConfig(
   }
 
   if (!config && pathname.startsWith('/project/')) {
-    const fallbackTitle = 'Project - ZenStory';
+    const fallbackTitle = `Project - ${BRAND_NAME}`;
     const fallbackDescription = 'AI-assisted novel writing project';
     const rawTitle = projectRouteText?.title ?? fallbackTitle;
     const rawDescription = projectRouteText?.description ?? fallbackDescription;
@@ -114,8 +115,8 @@ export function SEOProvider({ children }: { children: React.ReactNode }) {
   const location = useLocation();
   const { t, i18n } = useTranslation('common');
   const projectTitle = typeof t === 'function'
-    ? t('common:seo.projectTitle', { defaultValue: 'Project - ZenStory' })
-    : 'Project - ZenStory';
+    ? t('common:seo.projectTitle', { defaultValue: `Project - ${BRAND_NAME}` })
+    : `Project - ${BRAND_NAME}`;
   const projectDescription = typeof t === 'function'
     ? t('common:seo.projectDescription', { defaultValue: 'AI-assisted novel writing project' })
     : 'AI-assisted novel writing project';
@@ -145,8 +146,8 @@ export function SEOProvider({ children }: { children: React.ReactNode }) {
       if (!heading) return;
       const description = document.querySelector<HTMLElement>('article p')?.textContent?.trim();
       const canonical = getPublicCanonicalUrl(window.location.href);
-      const docsName = i18n.language.startsWith('zh') ? 'ZenStory 文档' : 'ZenStory Docs';
-      const title = `${heading} · ${docsName} | ZenStory AI`;
+      const docsName = i18n.language.startsWith('zh') ? '文档' : 'Docs';
+      const title = `${heading} · ${BRAND_NAME} ${docsName}`;
       const resolvedDescription = description?.slice(0, 180);
 
       setSeoConfig((previous) => ({
@@ -158,7 +159,7 @@ export function SEOProvider({ children }: { children: React.ReactNode }) {
           type: 'article',
           title,
           description: resolvedDescription ?? previous.description,
-          image: previous.og?.image ?? 'https://zenstory.ai/brand/zenstory-ai-mark.svg',
+          image: previous.og?.image ?? `${window.location.origin}${BRAND_MARK}`,
         },
         schema: {
           '@context': 'https://schema.org',
@@ -167,8 +168,8 @@ export function SEOProvider({ children }: { children: React.ReactNode }) {
           url: canonical,
           publisher: {
             '@type': 'Organization',
-            name: 'ZenStory AI',
-            url: 'https://zenstory.ai',
+            name: BRAND_NAME,
+            url: window.location.origin,
           },
         },
       }));

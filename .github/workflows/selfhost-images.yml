@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Upstream prod-v tag (empty follows release-production)
+        description: Build this Fork commit if empty, or specify an official prod-v tag
         required: false
         type: string
   schedule:
@@ -27,7 +27,22 @@ jobs:
       UPSTREAM: https://github.com/zenstory-ai/zenstory.git
       REGISTRY_PREFIX: ghcr.io/anlongvip/zenstory
     steps:
+      - name: Resolve customized self-host source
+        if: github.event_name == 'workflow_dispatch' && inputs.release_tag == ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init -q source
+          git -C source fetch -q --no-tags --depth=1 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git -C source checkout -q --detach FETCH_HEAD
+          test "$(git -C source rev-parse HEAD)" = "$GITHUB_SHA"
+          tag="zhimo-${GITHUB_SHA:0:12}"
+          printf 'RELEASE_TAG=%s\nSOURCE_SHA=%s\nSOURCE_CODE_URL=https://github.com/%s/tree/%s\n' \
+            "$tag" "$GITHUB_SHA" "$GITHUB_REPOSITORY" "$GITHUB_SHA" >> "$GITHUB_ENV"
+          printf 'Customized Fork: `%s` (`%s`)\n' "$tag" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Resolve official production source
+        if: github.event_name == 'schedule' || inputs.release_tag != ''
         env:
           REQUESTED_TAG: ${{ inputs.release_tag }}
         shell: bash
@@ -78,7 +93,10 @@ jobs:
               exit 1
             fi
             args=()
-            if [[ "$service" = web ]]; then args+=(--build-arg "VITE_API_BASE_URL=$WEB_API_URL"); fi
+            if [[ "$service" = web ]]; then
+              args+=(--build-arg "VITE_API_BASE_URL=$WEB_API_URL")
+              if [[ -n "${SOURCE_CODE_URL:-}" ]]; then args+=(--build-arg "VITE_SOURCE_CODE_URL=$SOURCE_CODE_URL"); fi
+            fi
             docker build --platform linux/amd64 --provenance=false --load \
               --label "org.opencontainers.image.revision=$SOURCE_SHA" \
               --label "org.opencontainers.image.version=$RELEASE_TAG" \

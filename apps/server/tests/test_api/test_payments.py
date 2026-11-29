@@ -1,9 +1,15 @@
 """Payment checkout, callback, ownership, and admin order tests."""
 
+import base64
 import logging
-from datetime import datetime
+import time
+from datetime import datetime, timedelta
+from urllib.parse import parse_qs
 
+import httpx
 import pytest
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from httpx import AsyncClient
 from sqlmodel import Session, select
 
@@ -66,6 +72,162 @@ def make_plan(db_session: Session, *, active: bool = True) -> SubscriptionPlan:
     return plan
 
 
+@pytest.fixture
+def yiyunpay_keys(monkeypatch: pytest.MonkeyPatch):
+    merchant = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    platform = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    private_der = merchant.private_bytes(
+        serialization.Encoding.DER, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+    )
+    public_der = platform.public_key().public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+    monkeypatch.setenv("YIYUNPAY_ENABLED", "true")
+    monkeypatch.setenv("YIYUNPAY_PID", "1001")
+    monkeypatch.setenv("YIYUNPAY_PRIVATE_KEY", base64.b64encode(private_der).decode())
+    monkeypatch.setenv("YIYUNPAY_PLATFORM_PUBLIC_KEY", base64.b64encode(public_der).decode())
+    monkeypatch.setenv("YIYUNPAY_NOTIFY_URL", "https://api.example.com/api/v1/payments/yiyunpay/notify")
+    monkeypatch.setenv("YIYUNPAY_RETURN_URL", "https://app.example.com/dashboard/billing/payment-return")
+    return merchant, platform
+
+
+def yiyunpay_message(fields: dict) -> bytes:
+    return "&".join(
+        f"{name}={fields[name]}"
+        for name in sorted(fields)
+        if name not in {"sign", "sign_type"} and fields[name] not in (None, "")
+    ).encode()
+
+
+def yiyunpay_signed(fields: dict, key: rsa.RSAPrivateKey) -> dict:
+    signature = key.sign(yiyunpay_message(fields), padding.PKCS1v15(), hashes.SHA256())
+    return {**fields, "sign_type": "RSA", "sign": base64.b64encode(signature).decode()}
+
+
+def verify_yiyunpay_request(fields: dict, key: rsa.RSAPrivateKey) -> None:
+    assert fields["sign_type"] == "RSA"
+    assert abs(int(fields["timestamp"]) - int(time.time())) < 10
+    key.public_key().verify(
+        base64.b64decode(fields["sign"]), yiyunpay_message(fields), padding.PKCS1v15(), hashes.SHA256()
+    )
+
+
+@pytest.mark.integration
+async def test_yiyunpay_checkout_and_idempotent_notify(client, db_session, monkeypatch, yiyunpay_keys):
+    merchant, platform = yiyunpay_keys
+    user = make_user(db_session, "yiyunpay_notify")
+    make_plan(db_session)
+    headers = await login(client, user.username)
+    order_response = await client.post(
+        "/api/v1/payments/orders",
+        headers=headers,
+        json={"plan_name": "pro", "cycle": "month", "payment_method": "alipay", "amount_cents": 1},
+    )
+    assert order_response.status_code == 200
+    order, checkout = (order_response.json()[key] for key in ("order", "checkout"))
+    assert order["provider"] == "yiyunpay"
+    assert checkout["method"] == "POST"
+    assert checkout["action"] == "https://y1yun.net/api/pay/submit"
+    verify_yiyunpay_request(checkout["fields"], merchant)
+    assert checkout["fields"]["money"] == "29.00"
+    assert checkout["fields"]["out_trade_no"] == order["out_trade_no"]
+
+    notify = {
+        "pid": "1001", "type": "alipay", "money": "29.00", "trade_no": "upstream-1",
+        "out_trade_no": order["out_trade_no"], "trade_status": "TRADE_SUCCESS",
+        "name": checkout["fields"]["name"], "timestamp": str(int(time.time())), "new_field": "保留扩展",
+    }
+    notify_path = "/api/v1/payments/yiyunpay/notify"
+    for forged in (
+        yiyunpay_signed(notify, merchant),
+        yiyunpay_signed({**notify, "money": "0.01"}, platform),
+        yiyunpay_signed({**notify, "pid": "1002"}, platform),
+        yiyunpay_signed({**notify, "out_trade_no": "123"}, platform),
+        yiyunpay_signed({**notify, "trade_status": "TRADE_PENDING"}, platform),
+        yiyunpay_signed({**notify, "type": "wxpay"}, platform),
+        yiyunpay_signed({**notify, "name": "其他商品"}, platform),
+        yiyunpay_signed({**notify, "param": "value&pid=1002"}, platform),
+    ):
+        assert (await client.get(notify_path, params=forged)).text == "fail"
+    signed = yiyunpay_signed(notify, platform)
+    duplicate_key = [*signed.items(), ("money", "29.00")]
+    assert (await client.get(notify_path, params=duplicate_key)).text == "fail"
+    assert (await client.get(f"/api/v1/payments/orders/{order['out_trade_no']}", headers=headers)).json()[
+        "fulfillment_status"
+    ] == "pending"
+
+    monkeypatch.setenv("YIYUNPAY_ENABLED", "false")
+    monkeypatch.delenv("YIYUNPAY_PRIVATE_KEY")
+    assert (await client.get(notify_path, params=signed)).text == "success"
+    db_session.expire_all()
+    subscription = db_session.exec(select(UserSubscription).where(UserSubscription.user_id == user.id)).one()
+    expires_at = subscription.current_period_end
+    assert expires_at - subscription.current_period_start == timedelta(days=30)
+    assert (await client.get(notify_path, params=signed)).text == "success"
+    db_session.refresh(subscription)
+    assert subscription.current_period_end == expires_at
+
+
+@pytest.mark.integration
+async def test_yiyunpay_sync_checks_signed_response_and_supports_admin(
+    client, db_session, monkeypatch, yiyunpay_keys
+):
+    from services.subscription.yiyunpay_service import yiyunpay_service
+
+    merchant, platform = yiyunpay_keys
+    user = make_user(db_session, "yiyunpay_query", admin=True)
+    make_plan(db_session)
+    headers = await login(client, user.username)
+    response = await client.post(
+        "/api/v1/payments/orders",
+        headers=headers,
+        json={"plan_name": "pro", "cycle": "year", "payment_method": "alipay"},
+    )
+    assert response.status_code == 200
+    order = response.json()["order"]
+    fields = {
+        "code": 0, "status": 1, "pid": 1001, "trade_no": "upstream-query-1", "type": "alipay",
+        "money": "290.00", "out_trade_no": order["out_trade_no"], "timestamp": str(int(time.time())),
+    }
+    replies = iter([
+        yiyunpay_signed(fields, merchant),
+        yiyunpay_signed({**fields, "out_trade_no": "123"}, platform),
+        yiyunpay_signed({**fields, "status": 0}, platform),
+        yiyunpay_signed({**fields, "status": 2}, platform),
+        yiyunpay_signed({**fields, "timestamp": str(int(time.time()) - 1000)}, platform),
+        yiyunpay_signed(fields, platform),
+    ])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "POST"
+        assert str(request.url) == "https://y1yun.net/api/pay/query"
+        query = {name: values[0] for name, values in parse_qs(request.content.decode()).items()}
+        verify_yiyunpay_request(query, merchant)
+        assert query["pid"] == "1001"
+        assert query["out_trade_no"] == order["out_trade_no"]
+        return httpx.Response(200, json=next(replies))
+
+    monkeypatch.setattr(yiyunpay_service, "http_transport", httpx.MockTransport(handler))
+    path = f"/api/v1/payments/orders/{order['out_trade_no']}/sync"
+    assert (await client.post(path, headers=headers)).status_code == 502
+    assert (await client.post(path, headers=headers)).status_code == 409
+    for _ in range(2):
+        pending = await client.post(path, headers=headers)
+        assert pending.json()["fulfillment_status"] == "pending"
+    assert (await client.post(path, headers=headers)).status_code == 502
+    synced = await client.post(f"/api/admin/payment-orders/{order['id']}/sync", headers=headers)
+    assert synced.status_code == 200
+    assert synced.json()["outcome"] == "fulfilled"
+    assert synced.json()["order"]["fulfillment_status"] == "succeeded"
+
+
+@pytest.mark.integration
+async def test_invalid_yiyunpay_key_does_not_open_checkout_or_switch_merchant(client, monkeypatch, yiyunpay_keys):
+    monkeypatch.setenv("YIYUNPAY_PRIVATE_KEY", "invalid")
+    options = await client.get("/api/v1/payments/options")
+    assert options.json() == {"enabled": False, "payment_methods": []}
+
+
 @pytest.mark.integration
 async def test_long_admin_display_name_does_not_break_fixed_product_name(
     client: AsyncClient, db_session: Session
@@ -84,7 +246,7 @@ async def test_long_admin_display_name_does_not_break_fixed_product_name(
     )
     assert response.status_code == 200
     assert response.json()["order"]["plan_display_name"] == plan.display_name
-    assert response.json()["checkout"]["fields"]["name"] == "ZenStory Pro 年度会员（365天）"
+    assert response.json()["checkout"]["fields"]["name"] == "ZhiMo Story Pro 年度会员（365天）"
 
 
 def callback_params(order: PaymentOrder, *, trade_no: str = "zpay-123") -> dict[str, str]:

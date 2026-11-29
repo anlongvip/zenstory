@@ -44,7 +44,7 @@ function paymentErrorCode(cause: unknown): string | null {
   return null
 }
 
-const ZPAY_CHECKOUT_ACTION = 'https://zpayz.cn/submit.php'
+const ALIPAY_CHECKOUT_ACTIONS = new Set(['https://zpayz.cn/submit.php', 'https://y1yun.net/api/pay/submit'])
 const CREEM_ALLOWED_HOSTS = new Set(['creem.io', 'www.creem.io', 'checkout.creem.io'])
 
 function isAllowedCreemCheckoutUrl(action: string): boolean {
@@ -68,13 +68,13 @@ function submitPaymentCheckout(checkout: PaymentCheckout): void {
     return
   }
 
-  if (checkout.action !== ZPAY_CHECKOUT_ACTION || checkout.method !== 'POST') {
+  if (checkout.method !== 'POST' || !ALIPAY_CHECKOUT_ACTIONS.has(checkout.action)) {
     throw new Error('Invalid payment checkout destination')
   }
 
   const form = document.createElement('form')
   form.method = 'POST'
-  form.action = ZPAY_CHECKOUT_ACTION
+  form.action = checkout.action
   form.style.display = 'none'
 
   Object.entries(checkout.fields).forEach(([name, value]) => {
@@ -187,7 +187,8 @@ export function PaymentCheckoutModal({
       : defaultMethod
   const isCardSelected = paymentMethod === 'card'
   const selectedCurrency = isCardSelected ? 'USD' : 'CNY'
-  const selectedProvider = isCardSelected ? 'creem' : 'zpay'
+  const selectedProvider = optionsQuery.data?.methods?.find((option) => option.method === paymentMethod)?.provider
+    ?? (isCardSelected ? 'creem' : 'zpay')
 
   const resolvedMonthlyUsd = monthlyUsdPriceCents
     ?? (proCatalog?.price_monthly_usd_cents && proCatalog.price_monthly_usd_cents > 0

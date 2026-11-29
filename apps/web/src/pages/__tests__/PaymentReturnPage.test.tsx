@@ -123,7 +123,7 @@ describe('PaymentReturnPage', () => {
     expect(paymentApi.syncOrder).not.toHaveBeenCalled()
 
     await act(async () => { await vi.advanceTimersByTimeAsync(61_000) })
-    const timeoutHint = '还没有确认到付款。已付款请不要重复支付，稍后点「刷新支付结果」；如果一直没有开通，请发邮件到 support@zenstory.ai 并附上订单号。'
+    const timeoutHint = '还没有确认到付款。已付款请不要重复支付，稍后点「刷新支付结果」；如果一直没有开通，请发邮件到 admin@zhimo.pro 并附上订单号。'
     expect(screen.getByText(timeoutHint)).toBeInTheDocument()
     // Nothing is promised that the page cannot guarantee.
     expect(screen.queryByText(/自动开通|服务器/)).not.toBeInTheDocument()
@@ -155,7 +155,7 @@ describe('PaymentReturnPage', () => {
     })
     renderPage('?out_trade_no=ZP9')
     expect(await screen.findByText('付款已确认，Pro 还没开通')).toBeInTheDocument()
-    expect(screen.getByText('请不要重复付款。稍后点「刷新支付结果」；如果一直没有开通，请发邮件到 support@zenstory.ai 并附上下方订单号。')).toBeInTheDocument()
+    expect(screen.getByText('请不要重复付款。稍后点「刷新支付结果」；如果一直没有开通，请发邮件到 admin@zhimo.pro 并附上下方订单号。')).toBeInTheDocument()
     expect(screen.queryByText(/自动重试/)).not.toBeInTheDocument()
     expect(trackEvent).toHaveBeenCalledWith('payment_return_result', expect.objectContaining({ result: 'failed' }))
     fireEvent.click(screen.getByRole('button', { name: '刷新支付结果' }))

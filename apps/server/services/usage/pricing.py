@@ -24,6 +24,7 @@ BEIJING_TZ_NAME = "Asia/Shanghai"
 # The DeepSeek table; also the fallback for rows of an unknown version.
 PRICING_VERSION = "deepseek-flash-2026-10-holiday"
 LEGACY_DEEPSEEK_PRICING_VERSION = "deepseek-flash-2026-10"
+DEEPKEY_V41_FLASH_PRICING_VERSION = "deepkey-v41-flash-2026-11"
 MINIMAX_M31_FLASH_PRICING_VERSION = "minimax-m3.1-flash-2026-10"
 
 # CNY per 1M tokens.
@@ -50,6 +51,10 @@ _MINIMAX_M31_FLASH_PRICES = {
 PRICES_BY_VERSION: dict[str, dict[str, dict[str, Decimal]]] = {
     PRICING_VERSION: PRICES_CNY_PER_MILLION,
     LEGACY_DEEPSEEK_PRICING_VERSION: PRICES_CNY_PER_MILLION,
+    DEEPKEY_V41_FLASH_PRICING_VERSION: {
+        PRICE_BAND_PEAK: PRICES_CNY_PER_MILLION[PRICE_BAND_PEAK],
+        PRICE_BAND_OFFPEAK: PRICES_CNY_PER_MILLION[PRICE_BAND_PEAK],
+    },
     MINIMAX_M31_FLASH_PRICING_VERSION: {
         PRICE_BAND_PEAK: _MINIMAX_M31_FLASH_PRICES,
         PRICE_BAND_OFFPEAK: _MINIMAX_M31_FLASH_PRICES,
@@ -60,6 +65,7 @@ PRICES_BY_VERSION: dict[str, dict[str, dict[str, Decimal]]] = {
 # A model missing here is refused for free users by the cost budget.
 MODEL_PRICING_VERSIONS: dict[str, str] = {
     "deepseek-flash": PRICING_VERSION,
+    "deepseek-v4.1-flash": DEEPKEY_V41_FLASH_PRICING_VERSION,
     "MiniMax-M3.1-Flash": MINIMAX_M31_FLASH_PRICING_VERSION,
     "MiniMax-M3.1-Flash-Preview": MINIMAX_M31_FLASH_PRICING_VERSION,
 }

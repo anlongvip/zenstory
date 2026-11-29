@@ -104,6 +104,16 @@ def test_cost_units_match_price_table():
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("band", ["peak", "offpeak"])
+def test_deepkey_flash_uses_the_full_rate_all_day(band):
+    version = pricing.pricing_version_for_model("deepseek-v4.1-flash")
+    assert version == pricing.DEEPKEY_V41_FLASH_PRICING_VERSION
+    million = 1_000_000
+    units = pricing.cost_units(band, million, million, million, pricing_version=version)
+    assert pricing.units_to_cny(units) == Decimal("10.04")
+
+
+@pytest.mark.unit
 def test_format_cny_rounds_half_up_to_four_places():
     assert pricing.format_cny(Decimal("0.00005")) == "0.0001"
     assert pricing.format_cny(Decimal("0.00004999")) == "0.0000"

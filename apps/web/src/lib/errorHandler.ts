@@ -6,6 +6,7 @@
  */
 
 import i18n from 'i18next';
+import { SUPPORT_EMAIL } from '../config/support';
 
 function hasText(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
@@ -100,7 +101,7 @@ export function translateError(errorCode: string): string {
   }
 
   // Try to find translation in errors namespace
-  const translated = i18n.t(`errors:${normalizedCode}`, { defaultValue: '' });
+  const translated = i18n.t(`errors:${normalizedCode}`, { defaultValue: '', supportEmail: SUPPORT_EMAIL });
 
   if (translated) {
     return translated;

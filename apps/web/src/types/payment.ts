@@ -2,7 +2,7 @@ export type PaymentCycle = 'month' | 'year'
 
 export type PaymentMethod = 'alipay' | 'card'
 
-export type PaymentProvider = 'zpay' | 'creem' | (string & {})
+export type PaymentProvider = 'zpay' | 'yiyunpay' | 'creem' | (string & {})
 
 export type PaymentCurrency = 'CNY' | 'USD' | (string & {})
 

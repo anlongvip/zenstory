@@ -4,10 +4,10 @@ Open or create your first work, draft your opening passage by hand or with the A
 
 ## Step 1: Enter your first work
 
-[Sign in](https://app.zenstory.ai/login) and open the [dashboard home](https://app.zenstory.ai/dashboard), then start in whichever way fits what you have ready:
+[Sign in](/login) and open the [dashboard home](/dashboard), then start in whichever way fits what you have ready:
 
 1. **Choose a format and start writing**: Pick **Long-form Novel**, **Short Story**, or **Short-drama Script**, enter a brief idea (or click an example prompt below to fill it in), and click **Start Writing**. The workbench opens the work and sends your idea to the AI assistant automatically; leaving the box blank and clicking **Start Writing** opens a clean workspace. On a new account, you can also click **Open it** directly on the **Your first work is ready** card at the top.
-2. **Import an existing draft**: If you already have a `.txt` or `.md` manuscript, select its format and click **Have a draft already? Import it (txt / md)** below the creation box. ZenStory creates a project named after your file, splits recognizable chapter headings into individual chapters without calling the AI or using your daily AI messages, and opens Chapter 1.
+2. **Import an existing draft**: If you already have a `.txt` or `.md` manuscript, select its format and click **Have a draft already? Import it (txt / md)** below the creation box. ZhiMo Story creates a project named after your file, splits recognizable chapter headings into individual chapters without calling the AI or using your daily AI messages, and opens Chapter 1.
 
 ## Step 2: Find files, the editor, and AI chat
 
@@ -29,7 +29,7 @@ You can either let the AI draft an opening or write directly in the editor:
 ## Step 4: Revise passages and export a backup
 
 1. **Revise a selected passage**: Highlight text in the editor and click **Quote** (`Ctrl/Cmd + Shift + Q`) to attach those lines above the chat input with your instructions, or click **Humanize** (`Ctrl/Cmd + Shift + R`) in the bottom status bar to preview the rewrite alongside the original and click **Use changes** (or **Discard** to keep the original).
-2. **Export to `.txt`**: Click **Export whole work (TXT)** (or **Export whole script (TXT)**) in the top bar to download all chapters merged in order as a UTF-8 `.txt` file, or open **More Actions → Download current file (TXT)** to download only the active file.
+2. **Export to `.txt`**: Click **Export whole work (TXT)** (or **Export whole script (TXT)**) in the top bar to download all saved chapters merged in order as a UTF-8 `.txt` file; to keep a copy of an individual file, open it in the editor and copy it directly.
 
 ## Next steps
 

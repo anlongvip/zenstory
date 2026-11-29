@@ -72,6 +72,16 @@ docker compose -f docker-compose.full.yml up -d --build
 
 `postgres-init` 初始化 app 角色；名为 `migrate` 的服务当前调用 `init_db` 创建缺失表，**不会替已有数据库执行 Alembic 列迁移**。升级前先核对待执行的迁移脚本、数据备份与回滚兼容性；容器健康检查通过，并不代表数据库表结构已完成更新。
 
+### ZhiMo Story 定制构建
+
+自建 Web 镜像由定制源码构建，只发布工作台，不生成上游组织站。合并上游后，从包含品牌、屹芸付和 DeepKey 定制的相同提交构建前后端，不用只打包上游 `prod-v*` 的镜像覆盖自建版。
+
+`prod-v2026.11.29.2` 新增免费 AI 消息累计上限和历史用量回填。升级到此版本前备份生产数据库，并在演练库验证 Alembic `20261129_000000` 迁移和应用回退。不要只更新前端，也不要将容器健康检查视为迁移成功。
+
+对外提供修改版服务前，将 `VITE_SOURCE_CODE_URL` 设为用户可免费访问的对应版本源码地址（例如定制 Fork 的提交或源码归档）。完整 Compose 从导出的环境变量传入该值；单独构建镜像时传 `--build-arg VITE_SOURCE_CODE_URL=...`。首页和工作台页脚据此展示「开源代码（AGPL-3.0）」入口。不要把私钥、API Key 或生产数据纳入源码归档。原始服务条款和隐私政策不因换品牌而自动适用，正式对外前应按实际运营方审定。
+
+邮件中的品牌和客服地址与发信服务的实际发件地址是两回事；启用邮件时继续使用已在 Resend 验证的 `RESEND_FROM_EMAIL`。
+
 ## 可选能力
 
 使用快速启动（`docker-compose.yml`）时，后端变量加在 `server.environment` 下，前端 `VITE_*` 变量加在 `web.environment` 下，修改后运行 `docker compose up -d`；仓库根目录 `.env` 只填充 Compose 文件里声明的 `${…}` 占位符（如 `DEEPSEEK_API_KEY`、`JWT_SECRET_KEY`）。使用 `docker-compose.full.yml` 时，变量写入 `apps/server/.env.docker` 和 `apps/web/.env.docker`。
@@ -89,11 +99,14 @@ docker compose -f docker-compose.full.yml up -d --build
 | 灵感库（默认关闭） | 后端 `INSPIRATIONS_ENABLED=true`，前端 `VITE_INSPIRATIONS_ENABLED=true`（快速 Compose 只需设 `INSPIRATIONS_ENABLED=true` 并重建容器） |
 | 兑换码 | 先初始化 Pro 套餐，再配置 `REDEMPTION_CODE_HMAC_SECRET`（至少 32 字符） |
 | 支付宝在线开通 / 续费 | 后端 `ZPAY_ENABLED=true`、`ZPAY_PID`、`ZPAY_KEY`、`ZPAY_NOTIFY_URL`、`ZPAY_RETURN_URL`，可选 `ZPAY_CID` |
+| 屹芸付 V2 支付宝收款 | 后端 `YIYUNPAY_ENABLED=true`、`YIYUNPAY_PID`、`YIYUNPAY_PRIVATE_KEY`、`YIYUNPAY_PLATFORM_PUBLIC_KEY`、`YIYUNPAY_NOTIFY_URL`、`YIYUNPAY_RETURN_URL` |
 | 外部 Agent / CLI | 后端 `API_BASE_URL=https://你的服务器/api/v1`（写入 `/skill.md`）；CLI 除本机 `localhost` / `127.0.0.1` 外只接受 HTTPS，详见 [`apps/cli/README.md`](../apps/cli/README.md) |
 
 ### Zpay 支付宝收款注意事项
 
 在线支付默认关闭。启用前先初始化 Pro 套餐并设置月付/年付价格，应用数据库迁移并确认 `payment_order` 表存在。商户密钥只配置在后端环境变量中，不要放进 `VITE_*`。`ZPAY_NOTIFY_URL` 使用公开可访问的后端 HTTPS 地址（如 `https://api.example.com/api/v1/payments/zpay/notify`），`ZPAY_RETURN_URL` 使用前端回跳页（如 `https://app.example.com/dashboard/billing/payment-return`），两者都不能预设查询参数或片段。会员权益仅在后端验证 Zpay 签名、商户、金额和订单后发放；停用新支付时设 `ZPAY_ENABLED=false`，保留密钥和回调地址以处理存量订单通知。
+
+屹芸付 V2 沿用同一个会员页的支付宝入口。按[屹芸付文档](https://y1yun.net/doc/index.html)在商户后台开通支付宝通道，取商户 ID、平台公钥及商户私钥。两把密钥使用后台显示的 Base64 DER（不带 PEM 边界），私钥只写到服务器的后端环境文件。`YIYUNPAY_NOTIFY_URL` 使用公网 API 域名的 `/api/v1/payments/yiyunpay/notify`，`YIYUNPAY_RETURN_URL` 使用前端的 `/dashboard/billing/payment-return`，都用 HTTPS 且不附加参数。先部署支持屹芸付的前端和后端，再配置并重建后端容器。`YIYUNPAY_ENABLED=true` 时新支付宝单只发给屹芸付；配置有误就关闭新支付宝下单，不自动切换收款商户。存量订单仍按原渠道查单和处理通知。浏览器回跳不会开通会员；仅接受通过验签和订单核对的异步通知或查单结果。目前不自动同步屹芸付退款，退款后需在订阅管理核对并调整权益。
 
 ## 数据与排查
 

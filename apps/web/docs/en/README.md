@@ -1,6 +1,6 @@
-# ZenStory workbench documentation
+# ZhiMo Story workbench documentation
 
-From your first outline to final revision and export, write in the [workbench](https://app.zenstory.ai/dashboard) and look up instructions here, or press `Ctrl/Cmd + K` to search by keyword.
+From your first outline to final revision and export, write in the [workbench](/dashboard) and look up instructions here, or press `Ctrl/Cmd + K` to search by keyword.
 
 ## Getting started
 
@@ -27,7 +27,7 @@ From your first outline to final revision and export, write in the [workbench](h
 
 - [Plans & Benefits](user-guide/billing-benefits.md): Compare Free and Pro limits, check reset times, upgrade or renew Pro, and redeem codes
 - [Version History](user-guide/version-history.md): Browse per-file versions, compare any two versions side by side, and restore earlier text
-- [Export](user-guide/export.md): Export your whole manuscript or script as a `.txt` file in chapter order, or download the open file
+- [Export](user-guide/export.md): Export your whole manuscript or script as a `.txt` file in chapter order
 
 ## Advanced
 
@@ -48,4 +48,4 @@ From your first outline to final revision and export, write in the [workbench](h
 - [Common Issues](troubleshooting/common-issues.md): Step-by-step fixes for sign-in and verification, save conflicts, paused AI runs, uploads, and novel breakdowns
 - [Error Messages](troubleshooting/error-messages.md): What workbench error messages mean and what to do next
 
-If you run into unsaved edits or an interrupted generation, secure your draft text first and then follow the troubleshooting steps, or contact [support@zenstory.ai](mailto:support@zenstory.ai). To read and write cloud projects from local AI coding tools such as Claude Code, Codex, or OpenClaw using the `zenstory` CLI, create an API key in **Settings → API Keys** and see the [ZenStory CLI and writing skill guides](https://zenstory.ai/guides/) on the organization site.
+If you run into unsaved edits or an interrupted generation, secure your draft text first and then follow the troubleshooting steps, or contact [admin@zhimo.pro](mailto:admin@zhimo.pro). To use the `zenstory` CLI with local AI coding tools such as Claude Code, Codex, or OpenClaw, open **Settings → API Keys** for this instance's connection command and create a key.

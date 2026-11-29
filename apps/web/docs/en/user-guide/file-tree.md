@@ -4,7 +4,7 @@ The **Files** tab in the left project sidebar (the bottom **Files** tab on mobil
 
 ## 1. Default folders and file types
 
-When you create a project, ZenStory sets up root folders based on your project format (root folders cannot be renamed or deleted, and the number next to each folder shows how many files it holds):
+When you create a project, ZhiMo Story sets up root folders based on your project format (root folders cannot be renamed or deleted, and the number next to each folder shows how many files it holds):
 
 | Root folder | File type | Purpose and `+` button behavior |
 | --- | --- | --- |
@@ -32,7 +32,7 @@ To bring existing manuscript files into the current project's **Drafts** folder,
 
 **Import limits and chapter-splitting rules**:
 - You can pick up to **20** `.txt` or `.md` files at a time; each file can be up to **5MB** and **500,000 characters** in UTF-8 or GBK encoding (`.md` files are read as plain text).
-- ZenStory detects chapter headings on their own lines (`Chapter X`, `Prologue`, `Epilogue`, `第X章/节/回`, `卷X`, `序章`, `楔子`, `番外`, or `1. Title`) and splits the file into ordered chapter files. If a file has no recognizable chapter headings, it is saved as a single chapter file named after the file.
+- ZhiMo Story detects chapter headings on their own lines (`Chapter X`, `Prologue`, `Epilogue`, `第X章/节/回`, `卷X`, `序章`, `楔子`, `番外`, or `1. Title`) and splits the file into ordered chapter files. If a file has no recognizable chapter headings, it is saved as a single chapter file named after the file.
 - Manuscript import is pure text processing—it **does not call the AI or use your daily AI messages**.
 
 ### 3. Upload reference files into Materials
@@ -45,7 +45,7 @@ Click `+` next to the **Materials** folder to upload a `.txt` or `.md` reference
 
 ## 3. Open, search, and navigate with the keyboard
 
-- **Open a file**: Click any file in the tree to open it in the center editor (on phones, tapping a file switches automatically from **Files** to **Editor**). When you reopen a project, ZenStory expands the folder and restores the file you last had open.
+- **Open a file**: Click any file in the tree to open it in the center editor (on phones, tapping a file switches automatically from **Files** to **Editor**). When you reopen a project, ZhiMo Story expands the folder and restores the file you last had open.
 - **Search project files (`Ctrl/Cmd + K`)**: Click the search box at the top of the file tree or press `Ctrl + K` (`⌘ + K` on macOS) to search across both **file titles** and **body content** in the current project. Use `↑` / `↓` to move through matching snippets, `Enter` to open the selected file, and `Esc` to close search.
 - **Tree keyboard navigation**: When a row in the file tree has focus, use `↑` / `↓` to move between visible rows, `→` to expand a folder or move to its first child, `←` to collapse a folder or jump to its parent folder, `Home` / `End` to jump to the first or last row, and `Enter` or `Space` to open the focused item.
 

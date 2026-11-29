@@ -56,7 +56,7 @@ for (const theme of ['light', 'dark']) {
     await page.keyboard.press('Escape');
     await page.getByTestId('billing-help').locator('summary').click();
     await expect(page.getByRole('button', { name: '兑换码', exact: true })).toHaveCount(0);
-    await expect(page.getByTestId('billing-help').getByRole('link', { name: 'support@zenstory.ai' })).toBeVisible();
+    await expect(page.getByTestId('billing-help').getByRole('link', { name: 'admin@zhimo.pro' })).toBeVisible();
     expect(orders).toEqual([]);
     await page.keyboard.press('Escape');
     for (const width of [320, 390, 768, 1440]) {
@@ -245,7 +245,7 @@ test('explicitly disabled checkout offers support without a manual redemption en
   await expect(page.getByRole('button', { name: '开通 Pro', exact: true })).toHaveCount(0);
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await page.getByTestId('billing-help').locator('summary').click();
-  await expect(page.getByTestId('billing-help').getByRole('link', { name: 'support@zenstory.ai' })).toBeVisible();
+  await expect(page.getByTestId('billing-help').getByRole('link', { name: 'admin@zhimo.pro' })).toBeVisible();
   await expect(page.getByRole('button', { name: '兑换码', exact: true })).toHaveCount(0);
 });
 

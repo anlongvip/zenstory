@@ -28,7 +28,7 @@ Copy any unsaved editor text before signing out and back in. You do not need to 
 
 ## Missing files, missing projects, or import hiccups
 
-First confirm you are signed into the right ZenStory account and looking inside the right project, then click **Retry** if a list failed to load. If files appear missing in the sidebar, clear the file-tree search box and any active filters. When creating a project or custom skill fails, check the exact prompt for name-length rules or plan limits.
+First confirm you are signed into the right ZhiMo Story account and looking inside the right project, then click **Retry** if a list failed to load. If files appear missing in the sidebar, clear the file-tree search box and any active filters. When creating a project or custom skill fails, check the exact prompt for name-length rules or plan limits.
 
 If a multi-file manuscript import partially succeeds, inspect which chapters were already created in **Drafts** before re-importing the failed file so you do not create duplicates. To rename a file, edit its title at the top of the editor—never delete and recreate a file just to change its name.
 
@@ -42,7 +42,7 @@ Pro users with remaining monthly breakdowns should use **Retry** on a failed car
 
 Make sure your chapters are saved to the cloud (`Saved` in the status bar) and sit inside **Drafts** or **Scripts** (`draft` / `script` types). Check whether your browser blocked the file download. Exported `.txt` files use **UTF-8** encoding—if older desktop software displays garbled characters, re-open the file with UTF-8 selected and keep the original export intact before converting encodings.
 
-Outlines, character sheets, and worldbuilding files are excluded from whole-manuscript export; open any individual planning file and choose **Download current file** to save it locally. See [Export your manuscript](../user-guide/export.md).
+Outlines, character sheets, and worldbuilding files are excluded from whole-manuscript export; open any individual planning file in the editor and copy it directly to save it locally. See [Export your manuscript](../user-guide/export.md).
 
 ## Editor or page feels sluggish
 
@@ -50,4 +50,4 @@ Save or copy your current text first, close heavy background browser tabs, and c
 
 ## Contact support
 
-Reach us through in-app feedback or at [support@zenstory.ai](mailto:support@zenstory.ai) with the exact error text, approximate time, page URL, steps leading up to the problem, and your browser version. Redact private story text and never share passwords, verification codes, or tokens.
+Reach us through in-app feedback or at [admin@zhimo.pro](mailto:admin@zhimo.pro) with the exact error text, approximate time, page URL, steps leading up to the problem, and your browser version. Redact private story text and never share passwords, verification codes, or tokens.

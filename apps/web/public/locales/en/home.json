@@ -120,7 +120,7 @@
     "primaryCta": "Create a Free Project",
     "free": {
       "badge": "Free",
-      "title": "3 AI messages a day",
+      "title": "3 AI messages/day · 12 free total",
       "desc": "Keep outlines, character sheets, and drafts together in one project."
     },
     "pro": {
@@ -135,7 +135,7 @@
     "button": "Create a Free Project"
   },
   "footer": {
-    "copyright": "© {{year}} ZenStory AI",
+    "copyright": "© {{year}} ZhiMo Story · Based on ZenStory (AGPL-3.0)",
     "tagline": "Put AI in your creative production line"
   },
   "preview": {

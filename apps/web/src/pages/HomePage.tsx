@@ -10,6 +10,7 @@ import { useAuth } from "../contexts/AuthContext";
 import { usePreloadRoute } from "../hooks/usePreloadRoute";
 import { useMediaQuery } from "../hooks/useMediaQuery";
 import { authConfig } from "../config/auth";
+import { SOURCE_CODE_URL } from "../config/brand";
 import { buildUpgradeUrl } from "../config/upgradeExperience";
 import { PublicHeader } from "../components/PublicHeader";
 import { AgentApiSection } from "../components/home/AgentApiSection";
@@ -33,7 +34,7 @@ const HOME_CTA_SOURCES = {
 } as const;
 
 export default function HomePage() {
-  const { t } = useTranslation(['home', 'privacy']);
+  const { t } = useTranslation(['home', 'privacy', 'common']);
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const { user } = useAuth();
@@ -600,6 +601,7 @@ export default function HomePage() {
             <Link to="/terms-of-service" className="text-[hsl(var(--text-secondary))] hover:opacity-100 transition-opacity">
               {t('privacy:footer.terms')}
             </Link>
+            {SOURCE_CODE_URL && <a href={SOURCE_CODE_URL} className="text-[hsl(var(--text-secondary))] hover:underline">{t('common:sourceCode')}</a>}
           </div>
           <p className="text-xs text-[hsl(var(--text-secondary))]">{t('home:footer.copyright', { year: new Date().getFullYear() })}</p>
         </div>

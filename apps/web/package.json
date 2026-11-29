@@ -9,6 +9,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build && node scripts/build-org-pages.mjs && node scripts/build-docs-pages.mjs",
+    "build:selfhost": "vite build --mode selfhost",
     "build:org-pages": "node scripts/build-org-pages.mjs",
     "build:docs-pages": "node scripts/build-docs-pages.mjs",
     "build:typecheck": "tsc -b && npm run build",

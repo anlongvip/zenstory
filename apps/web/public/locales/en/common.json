@@ -51,7 +51,8 @@
     "short": "Short Story",
     "screenplay": "Short Drama Script"
   },
-  "appName": "ZenStory",
+  "appName": "ZhiMo Story",
+  "sourceCode": "Source code (AGPL-3.0)",
   "slogan": "Let AI be your creative partner",
   "userMenu": {
     "profile": "Profile",
@@ -141,7 +142,7 @@
     "reload": "Reload page"
   },
   "appUpdate": {
-    "title": "ZenStory has been updated",
+    "title": "ZhiMo Story has been updated",
     "description": "Reload the page to use the new version.",
     "requiredDescription": "Reload the page to keep working. If you are editing, save first.",
     "reload": "Reload",
@@ -154,7 +155,7 @@
     "toggleLanguage": "Toggle language"
   },
   "seo": {
-    "projectTitle": "Project - ZenStory",
+    "projectTitle": "Project - ZhiMo Story",
     "projectDescription": "AI-assisted novel writing project"
   }
 }

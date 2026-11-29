@@ -9,6 +9,7 @@ import { paymentApi, paymentQueryKeys } from '../lib/paymentApi'
 import { subscriptionApi, subscriptionQueryKeys } from '../lib/subscriptionApi'
 import { getSubscriptionFeatureRows } from '../lib/subscriptionEntitlements'
 import { CelebrationBurst } from '../components/subscription/CelebrationBurst'
+import { SUPPORT_EMAIL } from '../config/support'
 import { trackEvent } from '../lib/analytics'
 import { formatBeijingPeriodDate } from '../lib/dateUtils'
 import type { PaymentOrder } from '../types/payment'
@@ -196,7 +197,7 @@ export default function PaymentReturnPage() {
         <>
           <ResultHeader icon={<TriangleAlert className="h-10 w-10 text-[hsl(var(--error-text))]" />} title={t('dashboard:billing.paymentFulfillmentRetrying', '付款已确认，Pro 还没开通')} />
           <p className="mt-3 text-sm text-[hsl(var(--text-secondary))]">
-            {t('dashboard:billing.paymentFulfillmentRetryingHint', '请不要重复付款。稍后点「刷新支付结果」；如果一直没有开通，请发邮件到 support@zenstory.ai 并附上下方订单号。')}
+            {t('dashboard:billing.paymentFulfillmentRetryingHint', '请不要重复付款。稍后点「刷新支付结果」；如果一直没有开通，请发邮件到 {{supportEmail}} 并附上下方订单号。', { supportEmail: SUPPORT_EMAIL })}
           </p>
         </>
       ) : (
@@ -204,7 +205,7 @@ export default function PaymentReturnPage() {
           <ResultHeader icon={<Clock3 className="h-10 w-10 text-[hsl(var(--warning-text))]" />} title={t('dashboard:billing.paymentPending', '付款确认中')} />
           <p className="mt-3 text-sm text-[hsl(var(--text-secondary))]" role="status">
             {timedOut
-              ? t('dashboard:billing.paymentPendingTimeout', '还没有确认到付款。已付款请不要重复支付，稍后点「刷新支付结果」；如果一直没有开通，请发邮件到 support@zenstory.ai 并附上订单号。')
+              ? t('dashboard:billing.paymentPendingTimeout', '还没有确认到付款。已付款请不要重复支付，稍后点「刷新支付结果」；如果一直没有开通，请发邮件到 {{supportEmail}} 并附上订单号。', { supportEmail: SUPPORT_EMAIL })
               : t('dashboard:billing.paymentPendingHint', '本页会自动更新。已付款请不要重复支付。')}
           </p>
         </>

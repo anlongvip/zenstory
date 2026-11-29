@@ -28,6 +28,7 @@ const SettingsDialog = lazy(() =>
 import { UserAvatar } from "../components/UserMenu";
 import { normalizeLocale, switchLocale } from "../lib/i18n-helpers";
 import { SUPPORT_EMAIL, SUPPORT_MAILTO } from "../config/support";
+import { SOURCE_CODE_URL } from "../config/brand";
 import { getUserDisplayName } from "../lib/userDisplayName";
 
 // Sidebar navigation items - will be dynamic based on language
@@ -612,6 +613,11 @@ function DashboardContent() {
 
         <div inert={isMobile && showMobileMenu ? true : undefined} className="dashboard-content mx-auto w-full max-w-6xl px-4 py-6 md:px-8 md:py-10 lg:px-10">
           <Outlet />
+          {SOURCE_CODE_URL && (
+            <footer className="pt-8 text-center text-xs text-[hsl(var(--text-secondary))]">
+              <a href={SOURCE_CODE_URL} className="hover:underline">{t('common:sourceCode')}</a>
+            </footer>
+          )}
         </div>
       </main>
       {isSettingsMounted && (

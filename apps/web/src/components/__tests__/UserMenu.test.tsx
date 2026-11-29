@@ -96,11 +96,11 @@ describe('UserMenu', () => {
   it('links to the support email from desktop and mobile menus', () => {
     render(<UserMenu />)
     fireEvent.click(screen.getByTestId('user-menu-button'))
-    expect(screen.getByTestId('contact-support-link')).toHaveAttribute('href', 'mailto:support@zenstory.ai')
-    expect(screen.getByTestId('contact-support-link')).toHaveTextContent('support@zenstory.ai')
+    expect(screen.getByTestId('contact-support-link')).toHaveAttribute('href', 'mailto:admin@zhimo.pro')
+    expect(screen.getByTestId('contact-support-link')).toHaveTextContent('admin@zhimo.pro')
 
     render(<UserMenuMobile onLogout={vi.fn()} />)
-    expect(screen.getByTestId('contact-support-link-mobile')).toHaveAttribute('href', 'mailto:support@zenstory.ai')
+    expect(screen.getByTestId('contact-support-link-mobile')).toHaveAttribute('href', 'mailto:admin@zhimo.pro')
   })
 
   it('omits retired check-in actions from desktop and mobile menus', () => {

@@ -46,6 +46,6 @@ Any change still marked pending is **accepted** when you finish review. If you w
 
 ## When a shortcut does not respond
 
-Click the pane you want to control first, make sure an IME candidate box is not still open, and check whether the editor is currently in diff review mode—or click the matching toolbar button directly. ZenStory does not currently offer custom keybindings, nor `F2` rename or `Delete` file-removal shortcuts in the file tree.
+Click the pane you want to control first, make sure an IME candidate box is not still open, and check whether the editor is currently in diff review mode—or click the matching toolbar button directly. ZhiMo Story does not currently offer custom keybindings, nor `F2` rename or `Delete` file-removal shortcuts in the file tree.
 
 For full details, see [Using the editor](../user-guide/editor.md) and [Collaborating with the AI assistant](../user-guide/ai-assistant.md).

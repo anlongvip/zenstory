@@ -107,16 +107,16 @@ describe('ForgotPassword', () => {
   it('sends a code, then shows the code step with the neutral notice', async () => {
     render(<ForgotPassword />)
     expect(screen.getByText('收不到邮件？发邮件给')).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'support@zenstory.ai' })).toHaveAttribute(
+    expect(screen.getByRole('link', { name: 'admin@zhimo.pro' })).toHaveAttribute(
       'href',
-      'mailto:support@zenstory.ai',
+      'mailto:admin@zhimo.pro',
     )
 
     await sendCodeFor()
 
     expect(mockRequestCode).toHaveBeenCalledWith(EMAIL, 'zh')
     expect(screen.getByTestId('forgot-password-subtitle')).toHaveTextContent(
-      '如果这个邮箱注册过 ZenStory，验证码已经发出，10 分钟内有效。',
+      '如果这个邮箱注册过 ZhiMo Story，验证码已经发出，10 分钟内有效。',
     )
     expect(screen.getByLabelText('验证码')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '重设密码' })).toBeInTheDocument()
@@ -220,7 +220,7 @@ describe('ForgotPassword', () => {
     await sendCodeFor()
 
     expect(screen.getByTestId('forgot-password-subtitle')).toHaveTextContent(zhAuth.forgotPassword.unavailableSubtitle)
-    expect(screen.getByRole('link', { name: '发送邮件' })).toHaveAttribute('href', 'mailto:support@zenstory.ai')
+    expect(screen.getByRole('link', { name: '发送邮件' })).toHaveAttribute('href', 'mailto:admin@zhimo.pro')
     expect(screen.queryByLabelText('注册邮箱')).not.toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })

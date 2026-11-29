@@ -1,12 +1,22 @@
-"""Validated environment configuration for Zpay and Creem checkouts."""
+"""Validated environment configuration for online checkouts."""
 
+import base64
 import os
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
+from functools import lru_cache
 from urllib.parse import urlsplit
+
+from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey, RSAPublicKey
 
 ZPAY_CHECKOUT_ACTION = "https://zpayz.cn/submit.php"
 ZPAY_ORDER_QUERY_ENDPOINT = "https://zpayz.cn/api.php"
 ZPAY_NOTIFY_PATH = "/api/v1/payments/zpay/notify"
+YIYUNPAY_CHECKOUT_ACTION = "https://y1yun.net/api/pay/submit"
+YIYUNPAY_ORDER_QUERY_ENDPOINT = "https://y1yun.net/api/pay/query"
+YIYUNPAY_NOTIFY_PATH = "/api/v1/payments/yiyunpay/notify"
 
 CREEM_LIVE_API_BASE = "https://api.creem.io/v1"
 CREEM_TEST_API_BASE = "https://test-api.creem.io/v1"
@@ -116,6 +126,69 @@ def get_payment_settings() -> PaymentSettings:
         return_url=os.getenv("ZPAY_RETURN_URL", "").strip(),
         cid=os.getenv("ZPAY_CID", "").strip() or None,
         frontend_url=os.getenv("FRONTEND_URL", "").strip() or None,
+    )
+
+
+@lru_cache(maxsize=1)
+def _load_yiyunpay_private_key(value: str) -> RSAPrivateKey | None:
+    try:
+        der = base64.b64decode("".join(value.split()), validate=True)
+        key = serialization.load_der_private_key(der, password=None)
+    except (ValueError, TypeError, UnsupportedAlgorithm):
+        return None
+    return key if isinstance(key, RSAPrivateKey) and key.key_size >= 2048 else None
+
+
+@lru_cache(maxsize=1)
+def _load_yiyunpay_platform_key(value: str) -> RSAPublicKey | None:
+    try:
+        der = base64.b64decode("".join(value.split()), validate=True)
+        key = serialization.load_der_public_key(der)
+    except (ValueError, TypeError, UnsupportedAlgorithm):
+        return None
+    return key if isinstance(key, RSAPublicKey) and key.key_size >= 2048 else None
+
+
+@dataclass(frozen=True)
+class YiyunpaySettings:
+    enabled: bool
+    pid: str
+    merchant_key: RSAPrivateKey | None = field(repr=False)
+    platform_key: RSAPublicKey | None = field(repr=False)
+    notify_url: str
+    return_url: str
+
+    @property
+    def notify_configured(self) -> bool:
+        return bool(re.fullmatch(r"[0-9]+", self.pid)) and self.platform_key is not None
+
+    def configuration_problems(self) -> list[str]:
+        problems = []
+        if not re.fullmatch(r"[0-9]+", self.pid):
+            problems.append("YIYUNPAY_PID must be a numeric merchant ID")
+        if self.merchant_key is None:
+            problems.append("YIYUNPAY_PRIVATE_KEY must be a base64 DER RSA private key (2048 bits or stronger)")
+        if self.platform_key is None:
+            problems.append("YIYUNPAY_PLATFORM_PUBLIC_KEY must be a base64 DER RSA public key (2048 bits or stronger)")
+        if not _valid_callback_url(self.notify_url) or urlsplit(self.notify_url).path != YIYUNPAY_NOTIFY_PATH:
+            problems.append(f"YIYUNPAY_NOTIFY_URL must be HTTPS and end with {YIYUNPAY_NOTIFY_PATH}")
+        if not _valid_callback_url(self.return_url) or urlsplit(self.return_url).path != PAYMENT_RETURN_PATH:
+            problems.append(f"YIYUNPAY_RETURN_URL must be HTTPS and end with {PAYMENT_RETURN_PATH}")
+        return problems
+
+    @property
+    def checkout_enabled(self) -> bool:
+        return self.enabled and not self.configuration_problems()
+
+
+def get_yiyunpay_settings() -> YiyunpaySettings:
+    return YiyunpaySettings(
+        enabled=_env_truthy("YIYUNPAY_ENABLED"),
+        pid=os.getenv("YIYUNPAY_PID", "").strip(),
+        merchant_key=_load_yiyunpay_private_key(os.getenv("YIYUNPAY_PRIVATE_KEY", "")),
+        platform_key=_load_yiyunpay_platform_key(os.getenv("YIYUNPAY_PLATFORM_PUBLIC_KEY", "")),
+        notify_url=os.getenv("YIYUNPAY_NOTIFY_URL", "").strip(),
+        return_url=os.getenv("YIYUNPAY_RETURN_URL", "").strip(),
     )
 
 

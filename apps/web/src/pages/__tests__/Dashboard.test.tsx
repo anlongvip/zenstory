@@ -173,8 +173,8 @@ describe('Dashboard user panel and quick switches', () => {
   it('links the support email from the desktop account panel', () => {
     renderDashboard()
     fireEvent.click(screen.getByRole('button', { name: 'Open user settings panel' }))
-    expect(screen.getByTestId('dashboard-contact-support-link')).toHaveAttribute('href', 'mailto:support@zenstory.ai')
-    expect(screen.getByTestId('dashboard-contact-support-link')).toHaveTextContent('support@zenstory.ai')
+    expect(screen.getByTestId('dashboard-contact-support-link')).toHaveAttribute('href', 'mailto:admin@zhimo.pro')
+    expect(screen.getByTestId('dashboard-contact-support-link')).toHaveTextContent('admin@zhimo.pro')
   })
 
   it('marks the current page in the mobile menu like the desktop sidebar', () => {
@@ -193,7 +193,7 @@ describe('Dashboard user panel and quick switches', () => {
     mockIsDesktop = false
     renderDashboard()
     fireEvent.click(screen.getByRole('button', { name: '打开菜单' }))
-    expect(screen.getByTestId('dashboard-contact-support-link-mobile')).toHaveAttribute('href', 'mailto:support@zenstory.ai')
+    expect(screen.getByTestId('dashboard-contact-support-link-mobile')).toHaveAttribute('href', 'mailto:admin@zhimo.pro')
   })
 
   it('toggles language correctly in mobile quick menu when locale is zh-CN', () => {

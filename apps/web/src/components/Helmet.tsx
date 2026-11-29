@@ -22,6 +22,7 @@ import { useEffect } from 'react';
 import { Helmet } from 'react-helmet-async';
 import { useSEO } from '../providers/SEOProvider';
 import { useTranslation } from 'react-i18next';
+import { BRAND_NAME } from '../config/brand';
 import { getBaseUrl } from '../lib/utils';
 
 /**
@@ -123,7 +124,7 @@ export function SEOHelmet(_props: SEOHelmetProps = {}) {
       {isPublicPage && <link rel="alternate" hrefLang="x-default" href={`${baseUrl}${pathname}`} />}
 
       {/* Open Graph 标签 */}
-      {seoConfig.og && <meta property="og:site_name" content="ZenStory AI" />}
+      {seoConfig.og && <meta property="og:site_name" content={BRAND_NAME} />}
       {seoConfig.og?.type && <meta property="og:type" content={seoConfig.og.type} />}
       {seoConfig.og?.title && <meta property="og:title" content={seoConfig.og.title} />}
       {seoConfig.og?.description && <meta property="og:description" content={seoConfig.og.description} />}

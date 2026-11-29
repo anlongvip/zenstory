@@ -5,11 +5,9 @@ import hmac
 import logging
 import re
 from collections.abc import Mapping
-from decimal import Decimal, InvalidOperation
 
 import httpx
-from sqlalchemy.exc import IntegrityError
-from sqlmodel import Session, select
+from sqlmodel import Session
 
 from config.payment_settings import (
     ZPAY_CHECKOUT_ACTION,
@@ -17,7 +15,6 @@ from config.payment_settings import (
     PaymentSettings,
 )
 from models.payment import PaymentOrder
-from models.subscription import SubscriptionPlan
 from services.subscription.payment_fulfillment import (
     CYCLE_DAYS,
     FULFILLMENT_FAILURE_REASON,
@@ -27,19 +24,20 @@ from services.subscription.payment_fulfillment import (
     PaymentSyncError,
     SyncOutcome,
     begin_serialized_write,
+    create_alipay_order,
     find_user_order,
-    new_out_trade_no,
+    format_yuan,
     order_to_dict,
     record_fulfillment_failure,
     reload_order,
     settle_paid_order,
+    yuan_to_cents,
 )
 from utils.logger import get_logger, log_with_context
 
 logger = get_logger(__name__)
 
 ZPAY_QUERY_TIMEOUT = httpx.Timeout(10.0, connect=5.0)
-_MONEY_RE = re.compile(r"^[0-9]+(?:\.[0-9]{1,2})?$")
 _DIGITS_RE = re.compile(r"^[0-9]{1,32}$")
 _MD5_RE = re.compile(r"^[0-9a-fA-F]{32}$")
 
@@ -82,27 +80,6 @@ def verify_signature(params: Mapping[str, object], key: str, signature: str) -> 
     return hmac.compare_digest(sign_params(params, key), signature.lower())
 
 
-def _money_to_cents(value: str) -> int:
-    if not _MONEY_RE.fullmatch(value):
-        raise CallbackError("invalid_money")
-    try:
-        amount = Decimal(value)
-    except InvalidOperation as exc:
-        raise CallbackError("invalid_money") from exc
-    cents = int(amount * 100)
-    if amount <= 0 or Decimal(cents) / 100 != amount:
-        raise CallbackError("invalid_money")
-    return cents
-
-
-def _format_money(cents: int) -> str:
-    return f"{cents // 100}.{cents % 100:02d}"
-
-
-def _new_out_trade_no() -> str:
-    return new_out_trade_no()
-
-
 def callback_log_fields(params: Mapping[str, object]) -> dict[str, str | None]:
     """Order identifiers safe for logs: never sign, key, or the raw query."""
     fields: dict[str, str | None] = {}
@@ -141,51 +118,19 @@ class ZpayService:
     ) -> tuple[PaymentOrder, dict[str, object]]:
         if not settings.checkout_enabled:
             raise PaymentError("Online payment is unavailable")
-        if plan_name != "pro" or cycle not in CYCLE_DAYS or payment_method != "alipay":
-            raise PaymentError("Unsupported payment option")
-
-        plan = session.exec(
-            select(SubscriptionPlan).where(
-                SubscriptionPlan.name == plan_name,
-                SubscriptionPlan.is_active.is_(True),
-            )
-        ).first()
-        if not plan:
-            raise PaymentError("Plan is unavailable")
-        amount_cents = (
-            plan.price_monthly_cents if cycle == "month" else plan.price_yearly_cents
-        )
-        if amount_cents <= 0:
-            raise PaymentError("Plan price is unavailable")
-
-        duration_days = CYCLE_DAYS[cycle]
-        cycle_label = "月度" if cycle == "month" else "年度"
-        product_name = f"ZenStory Pro {cycle_label}会员（{duration_days}天）"
-        order = PaymentOrder(
+        order = create_alipay_order(
+            session,
             provider="zpay",
-            currency="CNY",
-            out_trade_no=_new_out_trade_no(),
             user_id=user_id,
-            plan_name=plan.name,
-            plan_display_name=plan.display_name,
-            product_name=product_name,
+            plan_name=plan_name,
             cycle=cycle,
-            amount_cents=amount_cents,
-            duration_days=duration_days,
             payment_method=payment_method,
             upgrade_source=upgrade_source,
         )
-        session.add(order)
-        try:
-            session.commit()
-        except IntegrityError as exc:
-            session.rollback()
-            raise PaymentError("Could not create payment order") from exc
-        session.refresh(order)
 
         fields = {
             "name": order.product_name,
-            "money": _format_money(order.amount_cents),
+            "money": format_yuan(order.amount_cents),
             "type": order.payment_method,
             "out_trade_no": order.out_trade_no,
             "notify_url": settings.notify_url,
@@ -227,7 +172,7 @@ class ZpayService:
             raise CallbackError("invalid_signature")
         if len(params["trade_no"]) > 64:
             raise CallbackError("invalid_trade_number")
-        amount_cents = _money_to_cents(params["money"])
+        amount_cents = yuan_to_cents(params["money"])
 
         return self._settle_paid_order(
             session,
@@ -335,7 +280,7 @@ class ZpayService:
         if not trade_no or len(trade_no) > 64:
             raise PaymentSyncError("invalid_trade_number")
         try:
-            amount_cents = _money_to_cents(remote.get("money", ""))
+            amount_cents = yuan_to_cents(remote.get("money", ""))
             self._settle_paid_order(
                 session,
                 out_trade_no=out_trade_no,

@@ -11,8 +11,8 @@ from api.payments import (
     PaymentOrderResponse,
     log_sync_failure,
     sync_error_status,
+    sync_provider_order,
 )
-from config.payment_settings import get_creem_settings, get_payment_settings
 from core.error_codes import ErrorCode
 from core.error_handler import APIException
 from database import get_session
@@ -20,7 +20,6 @@ from models.entities import User
 from models.payment import PaymentOrder
 from services.admin_audit_service import admin_audit_service
 from services.core.auth_service import get_current_superuser
-from services.subscription.creem_service import creem_service
 from services.subscription.zpay_service import (
     NEEDS_ATTENTION_CONDITION,
     PaymentSyncError,
@@ -146,7 +145,7 @@ def sync_payment_order(
     current_user: User = Depends(get_current_superuser),
     session: Session = Depends(get_session),
 ):
-    """Query Zpay for one order and, if it was paid, grant it like a notify would."""
+    """Query the order's provider and, if it was paid, grant it like a notify would."""
     order = zpay_service.reload_order(session, order_id)
     if not order:
         raise APIException(
@@ -160,10 +159,7 @@ def sync_payment_order(
     error: PaymentSyncError | None = None
     outcome = None
     try:
-        if order.provider == "creem":
-            outcome = creem_service.sync_order(session, order, get_creem_settings())
-        else:
-            outcome = zpay_service.sync_order(session, order, get_payment_settings())
+        outcome = sync_provider_order(session, order)
     except PaymentSyncError as exc:
         log_sync_failure(exc, out_trade_no=out_trade_no, actor="admin")
         error = exc
