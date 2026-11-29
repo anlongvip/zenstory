@@ -17,10 +17,11 @@ import { join, resolve } from 'node:path'
 import assert from 'node:assert/strict'
 import { micromark } from 'micromark'
 import { gfm, gfmHtml } from 'micromark-extension-gfm'
-import { SITE, webRoot, esc, orgNode, localized, page } from './site-shell.mjs'
+import { APP, SITE, webRoot, esc, orgNode, localized, page } from './site-shell.mjs'
 
 const outDir = resolve(process.argv[2] ?? join(webRoot, 'dist'))
 const docsDir = join(webRoot, 'docs')
+const { appPrefixes } = JSON.parse(readFileSync(join(webRoot, 'content/site-routing.json'), 'utf8'))
 const LANG = 'zh' // shell language: the docs are Chinese-first
 
 const render = (md) => micromark(md, { extensions: [gfm()], htmlExtensions: [gfmHtml()] })
@@ -78,6 +79,9 @@ const sections = navigation()
 function resolveLinks(html, route, language = 'zh') {
   const dir = route === '/docs' ? '/docs/' : route.slice(0, route.lastIndexOf('/') + 1)
   const resolved = html.replace(/href="([^"]+)"/g, (m, href) => {
+    if (href === '/' || (href.startsWith('/') && appPrefixes.includes(href.split(/[/?#]/)[1]))) {
+      return `href="${APP}${href}"`
+    }
     if (/^(?:https?:|mailto:|tel:|#|\/)/i.test(href)) return m
     const [pathPart, hash] = href.split('#')
     let target = new URL(pathPart, `https://zenstory.local${dir}`).pathname.replace(/\.md$/i, '').replace(/\/README$/, '').replace(/(.)\/$/, '$1')
