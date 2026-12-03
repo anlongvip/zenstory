@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
@@ -71,12 +71,7 @@ def scripted():
     """把模型换成脚本：run 的每次模型调用按 Reply 输出，工具真实执行。"""
 
     def install(model: ScriptedModel):
-        return (
-            patch("agents.Runner.run_streamed", side_effect=model.run_streamed),
-            patch("agent.openai_agents.runner.build_failover_chat_model", return_value="synthetic-model"),
-            patch("agent.openai_agents.runner._preferred_model_name", AsyncMock(return_value="synthetic-model")),
-            patch("agent.openai_agents.usage_hooks.schedule_llm_usage_record"),
-        )
+        return model.patches()
 
     return install
 
@@ -666,13 +661,11 @@ async def test_loop_unrecovered_upstream_model_error_is_refunded_even_after_text
     client: AsyncClient, db_session: Session, shell_db, monkeypatch, error_kind
 ):
     """主备均挂或 4xx 上游模型报错终止整轮（即使已流出正文）：退还额度并补发 quota_refunded(kind=error)。"""
-    from types import SimpleNamespace
-
     import httpx
     import openai
 
     from agent.core import llm_failover
-    from agent.openai_agents import model as sdk_model
+    from agent.runtime.types import TextDelta
     from services.quota_service import quota_service
     from services.usage.cost_budget import notify_model_transport_start
 
@@ -689,19 +682,19 @@ async def test_loop_unrecovered_upstream_model_error_is_refunded_even_after_text
         else openai.BadRequestError("context length exceeded", response=httpx.Response(400, request=req), body=None)
     )
 
-    class _FailingSdkModel:
-        async def stream_response(self, *_a, **_kw):
+    class _FailingAdapter:
+        async def stream_turn(self, _turn_input, *, provider, client):
+            del provider, client
             notify_model_transport_start()
             if error_kind == "mid_stream_503":
-                yield SimpleNamespace(type="response.output_text.delta", delta="已经流出的正文" * 20)
+                yield TextDelta(delta="已经流出的正文" * 20)
             raise exc
 
     _user, token, project = await _login(client, db_session)
     real_release = quota_service.release_ai_conversation
     with (
-        patch.object(sdk_model, "_sdk_model_for", return_value=_FailingSdkModel()),
-        patch.object(sdk_model, "_settings_for", side_effect=lambda _p, s: s),
-        patch("agent.openai_agents.usage_hooks.schedule_llm_usage_record"),
+        patch("agent.runtime.failover_client.adapter_for_provider", return_value=_FailingAdapter()),
+        patch("agent.runtime.usage_metering.schedule_llm_usage_record"),
         patch.object(quota_service, "release_ai_conversation", side_effect=real_release) as release,
     ):
         response = await _post(client, token, project, "写第一章")
@@ -712,3 +705,99 @@ async def test_loop_unrecovered_upstream_model_error_is_refunded_even_after_text
     assert err_frame["refundable"] is True
     assert [payload for name, payload in events if name == "quota_refunded"] == [{"refunded": True, "kind": "error"}]
     release.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_loop_round_keeps_writing_and_saves_history_after_the_connection_is_lost(
+    client: AsyncClient, db_session: Session, shell_db, scripted
+):
+    """断线续跑走完整外壳：连接断在第一章写完之后，模型接着写的第二章照常落库，历史保存、计费一次，
+    会话与账号名额释放（下一轮能正常开始）。"""
+    from services.quota_service import quota_service
+
+    user, token, project = await _login(client, db_session)
+    hang = asyncio.Event()
+    second_body = "\n".join(f"第二章第{index}段合成新稿，断线之后才写。" for index in range(1, 5))
+    detached_when_second_chapter_started: list[bool] = []
+    model = ScriptedModel(runs=[
+        [
+            Reply(text="", tools=(("write_chapter", {"chapter": 1, "title": "雨夜", "file_type": "draft"}),)),
+            Reply(text=f"<file>\n{NEW_BODY}\n</file>\n", hang=hang),
+        ],
+        [
+            Reply(
+                text="",
+                tools=(("write_chapter", {"chapter": 2, "title": "灯塔", "file_type": "draft"}),),
+                before=lambda: detached_when_second_chapter_started.append(response._relay.detached),
+            ),
+            Reply(text=f"<file>\n{second_body}\n</file>\n两章都写好了。"),
+        ],
+    ])
+
+    real_release = quota_service.release_ai_conversation
+    patches = scripted(model)
+    received: list[str] = []
+    with patches[0], patches[1], patches[2], patches[3], patch.object(
+        quota_service, "release_ai_conversation", side_effect=real_release
+    ) as release, patch("api.agent.log_with_context") as log_spy:
+        response = await agent_api.stream_request(
+            _SYNTHETIC_REQUEST,
+            body=agent_api.AgentRequest(project_id=str(project.id), message="写前两章"),
+            session=db_session,
+            current_user=user,
+            accept_language=None,
+            client_stop_contract="1",
+            client_detach_contract="1",
+            client_run_token_header=str(uuid4()),
+            _rate_limit=0,
+        )
+        iterator = response.body_iterator
+        await _read_until(iterator, "file_content_end", received)
+        await iterator.aclose()  # 连接断开，模型调用仍在途
+        assert response._relay.detached is True
+
+        hang.set()
+        await asyncio.wait_for(response._relay.task, timeout=20)
+        await asyncio.gather(*agent_api._detached_refund_tasks)
+        await asyncio.gather(*agent_api._round_outcome_tasks)
+
+        billing = [
+            call.kwargs
+            for call in log_spy.call_args_list
+            if len(call.args) >= 3 and call.args[2] == "Agent stream billing evaluated"
+        ][-1]
+
+        # 会话生成槽和账号名额都已释放：同一个会话的下一轮照常开始。
+        follow_up = await _post(client, token, project, "再看一下第二章")
+
+    assert detached_when_second_chapter_started == [True]
+    release.assert_not_called()
+    assert billing["billing_reason"] == "completed"
+    assert billing["charged"] is True
+    assert billing["client_disconnected"] is False
+    assert billing["client_detached"] is True
+
+    db_session.expire_all()
+    chapters = {
+        file.title: file.content or ""
+        for file in db_session.exec(select(File).where(File.project_id == project.id)).all()
+        if file.file_type == "draft"
+    }
+    assert chapters["第1章 雨夜"].rstrip("\n") == NEW_BODY
+    assert chapters["第2章 灯塔"].rstrip("\n") == second_body
+
+    rows = db_session.exec(select(ChatMessage).order_by(ChatMessage.created_at)).all()
+    first_round = [row for row in rows if row.session_id][:2]
+    assert [row.role for row in first_round] == ["user", "assistant"]
+    assert first_round[0].content == "写前两章"
+    assistant = first_round[1]
+    assert "两章都写好了。" in (assistant.content or "")
+    written = [call["result"].get("title") for call in json.loads(assistant.tool_calls) if call["name"] == "write_chapter"]
+    assert written == ["第1章 雨夜", "第2章 灯塔"]
+    metadata = json.loads(assistant.message_metadata)
+    assert metadata["engine"] == "loop"
+    assert metadata.get("stop_reason") != "client_disconnected"
+    assert (metadata.get("stop_outcome") or {}).get("reason") != "client_disconnected"
+
+    assert follow_up.status_code == 200, follow_up.text
+    assert "event: done" in follow_up.text

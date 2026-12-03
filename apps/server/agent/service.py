@@ -9,7 +9,7 @@ Features:
 - Intelligent context assembly with priority-based selection
 - Steering message support
 
-Built on the single loop agent (agent/loop) and openai-agents-python.
+Built on the single loop agent (agent/loop) and the native agent runtime (agent/runtime).
 """
 
 import asyncio
@@ -106,7 +106,7 @@ from .loop.wire_prefix_cache import (
     system_prompt_sha256,
     tools_schema_sha256,
 )
-from .openai_agents.runner import MAX_TURNS_STOP_REASON
+from .runtime.runner import MAX_TURNS_STOP_REASON
 from .skills import get_skill_context_injector, resolve_selected_skills
 from .skills.active_skills import list_active_skill_resources
 from .stream_adapter import STREAM_FILE_SAVE_TIMEOUT_S, create_stream_adapter
@@ -554,10 +554,10 @@ def _load_project_type_sync(project_id: str) -> str | None:
 
 class AgentService:
     """
-    AI writing assistant service powered by the single loop agent + openai-agents-python.
+    AI writing assistant service powered by the single loop agent and native runtime.
 
     Features:
-    - Open-ended conversation with DeepSeek via openai-agents-python
+    - Open-ended conversation via the native agent runtime (MiniMax / DeepSeek)
     - File CRUD via tool calling
     - Chat history persistence
     - Streaming responses
@@ -922,7 +922,7 @@ class AgentService:
         先用 3 列索引查询（``id, role, created_at``）取最新消息 id 并查询 ``wire_prefix_cache``；
         命中且携带完整 ``history_meta`` 时直接复用缓存历史，完全跳过 ``load_loop_history`` 扫库。
         """
-        from models import ChatMessage, ChatSession
+        from models import ChatMessage, ChatSession, Project
 
         history = LoopHistory()
         owned_session_id: str | None = None
@@ -934,8 +934,10 @@ class AgentService:
         )
         if cancel_event is not None and cancel_event.is_set():
             return history, LoopTurnContext(), selected_skills, ""
+        project = session.get(Project, project_id) if project_id else None
+        project_type = (project.project_type or "novel") if project is not None else None
         skill_catalog = get_skill_context_injector().build_skill_catalog(
-            session, user_id, language=language
+            session, user_id, language=language, project_type=project_type
         )
         system_prompt = MessageManager(project_id=project_id, user_id=user_id).build_system_prompt(
             session=session, language=language, skill_catalog=skill_catalog
@@ -1724,7 +1726,7 @@ class AgentService:
                 session.commit()
 
             # Build strong-typed per-request context shared with StreamAdapter, loop engine,
-            # SDK RunContextWrapper[AgentRequestContext], and MCP tool worker threads.
+            # native runtime runner/tool executor, and MCP tool worker threads.
             # 始终传 session=None + create_session_func=create_session，每个工具调用在
             # req_ctx.session_scope() 内自建短生命周期独立 Session、用完即关。
             request_context = AgentRequestContext(
@@ -2046,7 +2048,7 @@ class AgentService:
                             AGENT_LOOP_RUN_HISTORY_MAX_TOKENS - turn_extra_tokens - cold_fixed_tokens,
                         )
                         if effective_history_provider_tokens(loop_history, run_history) > history_max_tokens:
-                            from agent.openai_agents.intra_run_trimmer import IntraRunToolOutputTrimmer
+                            from agent.runtime.guards.intra_run_trimmer import IntraRunToolOutputTrimmer
 
                             folded_history = IntraRunToolOutputTrimmer().trim_items(
                                 run_history, instructions_chars=len(system_prompt)

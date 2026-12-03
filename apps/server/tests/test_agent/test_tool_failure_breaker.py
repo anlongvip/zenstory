@@ -8,12 +8,11 @@ import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
-from agent.openai_agents.tool_failure_breaker import (
+from agent.runtime.guards.tool_failure_breaker import (
     MAX_IDENTICAL_TOOL_FAILURES,
     MAX_TOOL_FAILURES_PER_REQUEST,
     TRIP_REASON_IDENTICAL,
@@ -555,7 +554,7 @@ def test_identical_and_file_not_found_protections_remain_strict_after_batch_succ
 @pytest.mark.asyncio
 @pytest.mark.unit
 async def test_function_tools_record_results_and_short_circuit_after_trip():
-    from agent.openai_agents.tools_adapter import build_agent_function_tools
+    from agent.runtime.tool_executor import ToolExecutor
 
     calls: list[dict] = []
 
@@ -564,39 +563,91 @@ async def test_function_tools_record_results_and_short_circuit_after_trip():
         return {"content": [{"type": "text", "text": _error("database is locked")}]}
 
     breaker = ToolFailureBreaker()
-    with patch.dict("agent.openai_agents.tools_adapter.TOOL_FUNCTIONS", {"edit_file": failing_edit}):
-        tools = {tool.name: tool for tool in build_agent_function_tools(failure_breaker=breaker)}
-        edit_tool = tools["edit_file"]
+    with patch.dict("agent.runtime.tool_executor.TOOL_FUNCTIONS", {"edit_file": failing_edit}):
+        executor = ToolExecutor(failure_breaker=breaker)
         for _ in range(MAX_IDENTICAL_TOOL_FAILURES):
-            await edit_tool.on_invoke_tool(None, EDIT_ARGS)
+            await executor.execute("edit_file", EDIT_ARGS)
         assert breaker.is_open
         assert len(calls) == MAX_IDENTICAL_TOOL_FAILURES
 
         # 熔断后同一轮里剩下的调用不再执行（写工具绝不能在熔断后落库）
-        short = json.loads(await edit_tool.on_invoke_tool(None, EDIT_ARGS))
+        short = json.loads(await executor.execute("edit_file", EDIT_ARGS))
         assert short["status"] == "error"
         assert short["error_type"] == "tool_failure_circuit_open"
         assert len(calls) == MAX_IDENTICAL_TOOL_FAILURES
 
 
+@pytest.mark.asyncio
 @pytest.mark.unit
-def test_tool_use_behavior_ends_run_once_breaker_is_open():
-    from agent.openai_agents.runner import _stop_run_after_tools
+async def test_tool_use_behavior_ends_run_once_breaker_is_open():
+    from agent.core.workflow_events import StreamEventType
+    from agent.runtime import (
+        TOOL_FAILURE_STOP_REASON,
+        ResponseDone,
+        ToolCallDone,
+        ToolCallStart,
+        run_native_streaming_agent,
+    )
 
     breaker = ToolFailureBreaker()
-    failing_result = SimpleNamespace(tool=SimpleNamespace(name="edit_file"), output=_error("boom"))
-
-    breaker.observe("edit_file", EDIT_ARGS, _error("boom"))
-    decision = _stop_run_after_tools(None, [failing_result], failure_breaker=breaker)
-    assert decision.is_final_output is False
-
     for _ in range(MAX_IDENTICAL_TOOL_FAILURES - 1):
         breaker.observe("edit_file", EDIT_ARGS, _error("boom"))
-    decision = _stop_run_after_tools(None, [failing_result], failure_breaker=breaker)
-    assert decision.is_final_output is True
+    assert breaker.is_open is False
 
-    # 不传熔断器时保持原行为
-    assert _stop_run_after_tools(None, [failing_result]).is_final_output is False
+    turns_called = 0
+
+    class _ScriptedClient:
+        served_model = "synthetic"
+        served_key_slot = None
+        unrecovered_provider_error = None
+        last_response_output_capped = False
+        last_response_stop_basis = "completed"
+
+        def take_call_timing(self):
+            return None
+
+        def take_thinking_before_answer(self):
+            return None
+
+        async def stream_turn(self, _turn_input):
+            nonlocal turns_called
+            turns_called += 1
+            yield ToolCallStart(0, "fc-1", "call-1", "edit_file")
+            yield ToolCallDone(0, "fc-1", "call-1", "edit_file", EDIT_ARGS)
+            yield ResponseDone(
+                output_items=[
+                    {
+                        "type": "function_call",
+                        "id": "fc-1",
+                        "call_id": "call-1",
+                        "name": "edit_file",
+                        "arguments": EDIT_ARGS,
+                        "status": "completed",
+                    }
+                ]
+            )
+
+    async def failing_edit(_args):
+        return {"content": [{"type": "text", "text": _error("boom")}]}
+
+    with (
+        patch.dict("agent.runtime.tool_executor.TOOL_FUNCTIONS", {"edit_file": failing_edit}),
+        patch("agent.runtime.usage_metering.schedule_llm_usage_record"),
+    ):
+        events = [
+            ev
+            async for ev in run_native_streaming_agent(
+                state={"user_message": "改第一章", "messages": [], "tool_failure_breaker": breaker},
+                agent_type="loop",
+                system_prompt="sys",
+                model_client=_ScriptedClient(),
+            )
+        ]
+
+    assert breaker.is_open is True
+    assert turns_called == 1
+    assert [ev.type for ev in events][-2:] == [StreamEventType.MESSAGE_END, StreamEventType.ERROR]
+    assert events[-2].data["stop_reason"] == TOOL_FAILURE_STOP_REASON
 
 
 @pytest.mark.asyncio
@@ -692,6 +743,15 @@ def _text_chunks(text: str) -> list[dict]:
     ]
 
 
+def _reset_runtime_provider_cache() -> None:
+    from agent.core.llm_failover import reset_failover_state
+    from agent.core.llm_providers import reset_key_routing_state, reset_provider_client_cache
+
+    reset_provider_client_cache()
+    reset_key_routing_state()
+    reset_failover_state()
+
+
 async def _run_against_local_model(
     monkeypatch,
     script,
@@ -710,8 +770,7 @@ async def _run_against_local_model(
     run_starts：传入时记下每个 run 第一次请求的下标；
     client_may_disconnect：run 会在流中途断开（截停），服务端写入时断开不算错误。
     """
-    from agent.openai_agents.model import reset_sdk_model_cache
-    from agent.openai_agents.runner import run_openai_agents_streaming_agent
+    from agent.runtime.runner import run_native_streaming_agent
 
     requests: list[dict] = []
     server_errors: list[str] = []
@@ -752,19 +811,21 @@ async def _run_against_local_model(
     thread.start()
     _wait_until_serving("127.0.0.1", port)
 
+    monkeypatch.setenv("LLM_PRIMARY_PROVIDER", "deepseek")
+    monkeypatch.delenv("LLM_BACKUP_PROVIDER", raising=False)
     monkeypatch.setenv("DEEPSEEK_API_KEY", "dummy-local-test-key")
     monkeypatch.setenv("DEEPSEEK_BASE_URL", f"http://127.0.0.1:{port}")
     monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
     monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
     for proxy_var in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"):
         monkeypatch.delenv(proxy_var, raising=False)
-    reset_sdk_model_cache()
+    _reset_runtime_provider_cache()
 
     state = {"user_message": "把第一章的甲改成乙", "messages": [], "system_prompt": "base"}
     state.update(state_extra or {})
     impls = {"edit_file": edit_impl, **(tool_impls or {})}
     try:
-        with patch.dict("agent.openai_agents.tools_adapter.TOOL_FUNCTIONS", impls):
+        with patch.dict("agent.runtime.tool_executor.TOOL_FUNCTIONS", impls):
             events = []
             for run in [{"agent_type": agent_type, "state": {}}, *(followups or [])]:
                 state.update(run.get("state") or {})
@@ -772,7 +833,7 @@ async def _run_against_local_model(
                     run_starts.append(len(requests))
                 events.extend([
                     event
-                    async for event in run_openai_agents_streaming_agent(
+                    async for event in run_native_streaming_agent(
                         state=state,
                         agent_type=run["agent_type"],
                         system_prompt="你是测试助手",
@@ -782,7 +843,7 @@ async def _run_against_local_model(
         server.shutdown()
         server.server_close()
         await asyncio.to_thread(thread.join, 1)
-        reset_sdk_model_cache()
+        _reset_runtime_provider_cache()
 
     assert server_errors == []
     return events, requests, state
@@ -798,11 +859,9 @@ def _tool_messages(request_body: dict) -> list[str]:
 
 @pytest.fixture
 def _reset_model_cache():
-    from agent.openai_agents.model import reset_sdk_model_cache
-
-    reset_sdk_model_cache()
+    _reset_runtime_provider_cache()
     yield
-    reset_sdk_model_cache()
+    _reset_runtime_provider_cache()
 
 
 @pytest.mark.asyncio
@@ -810,7 +869,7 @@ def _reset_model_cache():
 @pytest.mark.usefixtures("_reset_model_cache")
 async def test_sdk_run_stops_after_identical_failures_and_ends_with_error(monkeypatch):
     from agent.core.workflow_events import StreamEventType
-    from agent.openai_agents.runner import TOOL_FAILURE_STOP_REASON
+    from agent.runtime.runner import TOOL_FAILURE_STOP_REASON
 
     attempts: list[dict] = []
 
@@ -867,7 +926,7 @@ async def test_sdk_run_stops_after_identical_failures_and_ends_with_error(monkey
 async def test_sdk_run_stops_changed_invalid_ids_with_non_refundable_recovery_error(monkeypatch):
     from agent.core.stream_billing import StreamBillingTracker
     from agent.core.workflow_events import StreamEventType
-    from agent.openai_agents.runner import TOOL_FAILURE_STOP_REASON
+    from agent.runtime.runner import TOOL_FAILURE_STOP_REASON
 
     bad_ids = ("bad-8b4f", "bad-8b4e", "bad-8b5f")
     attempts: list[dict] = []
@@ -943,12 +1002,13 @@ async def test_sdk_run_recovers_when_retry_succeeds(monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.unit
 async def test_runner_uses_request_breaker_from_state():
-    """runner 从 state 取请求级熔断器交给 _build_agent。"""
-    from agent.openai_agents import runner as runner_module
+    """runner 从 state 取请求级熔断器交给 ToolExecutor。"""
+    from agent.core.workflow_events import StreamEventType
+    from agent.runtime import runner as runner_module
 
     captured: dict = {}
 
-    def fake_build_agent(agent_type, system_prompt, **kwargs):
+    def fake_tool_executor(**kwargs):
         captured.update(kwargs)
         raise RuntimeError("stop after build")
 
@@ -958,16 +1018,17 @@ async def test_runner_uses_request_breaker_from_state():
         "messages": [],
         "tool_failure_breaker": shared,
     }
-    with patch.object(runner_module, "_build_agent", side_effect=fake_build_agent):
-        # runner 把构建异常转成 ERROR 事件；这里只关心交给 _build_agent 的参数
-        _events = [
+    with patch.object(runner_module, "ToolExecutor", side_effect=fake_tool_executor):
+        events = [
             event
-            async for event in runner_module.run_openai_agents_streaming_agent(
+            async for event in runner_module.run_native_streaming_agent(
                 state=state, agent_type="writer", system_prompt="sys"
             )
         ]
 
     assert captured["failure_breaker"] is shared
+    assert events[-1].type == StreamEventType.ERROR
+    assert events[-1].data["error_type"] == "RuntimeError"
 
 
 @pytest.mark.asyncio
@@ -996,15 +1057,14 @@ async def test_sdk_unknown_or_retired_tool_never_trips_breaker_and_allows_recove
 @pytest.mark.asyncio
 @pytest.mark.unit
 async def test_tool_not_found_error_never_increments_or_trips_breaker():
-    """tool_not_found 错误（来自 runner._format_tool_error 或 invoke_project_tool）
+    """tool_not_found 错误（来自 ToolExecutor 或 invoke_project_tool）
     始终返回清晰结构化引导且不计入熔断器。"""
-    from agent.openai_agents.runner import _format_tool_error
-    from agent.openai_agents.tools_adapter import invoke_project_tool
+    from agent.runtime.tool_executor import ToolExecutor, invoke_project_tool
 
     breaker = ToolFailureBreaker()
-    args = SimpleNamespace(kind="tool_not_found", tool_name="query_files")
+    executor = ToolExecutor(failure_breaker=breaker)
     for _ in range(MAX_TOOL_FAILURES_PER_REQUEST + 2):
-        text = _format_tool_error(args, failure_breaker=breaker)
+        text = await executor.execute("query_files", "{}")
         assert text is not None
         payload = json.loads(text)
         assert payload["status"] == "error"
@@ -1037,52 +1097,6 @@ def test_real_tool_identical_failures_keep_identical_reason():
     assert breaker.trip is not None
     assert breaker.trip.reason == TRIP_REASON_IDENTICAL
     assert "连续几次都没做成" in breaker.trip.user_message()
-
-
-@pytest.mark.asyncio
-@pytest.mark.unit
-@pytest.mark.usefixtures("_reset_model_cache")
-async def test_agent_run_exports_no_traces_even_in_a_fresh_process(monkeypatch):
-    """The SDK must never send traces (authors' drafts and messages) to OpenAI's trace backend.
-
-    The model client is built at the first model call, after the SDK opened the run's
-    trace; production logged trace exports (401) on the first run of each new process.
-    """
-    from agents import add_trace_processor, set_tracing_disabled
-    from agents.tracing import TracingProcessor
-
-    class _Recorder(TracingProcessor):
-        def __init__(self):
-            self.events: list[str] = []
-
-        def on_trace_start(self, trace):
-            self.events.append("trace")
-
-        def on_trace_end(self, trace):
-            pass
-
-        def on_span_start(self, span):
-            self.events.append("span")
-
-        def on_span_end(self, span):
-            pass
-
-        def shutdown(self):
-            pass
-
-        def force_flush(self):
-            pass
-
-    recorder = _Recorder()
-    add_trace_processor(recorder)
-    set_tracing_disabled(False)  # a fresh server process: nothing has disabled tracing yet
-
-    def script(index: int) -> list[dict]:
-        return _text_chunks("好的。")
-
-    await _run_against_local_model(monkeypatch, script, None)
-
-    assert recorder.events == []
 
 
 @pytest.mark.asyncio
@@ -1144,3 +1158,152 @@ async def test_clearing_run_items_starts_a_fresh_run_from_history_items(monkeypa
     assert any(m.get("role") == "tool" for m in first_last)
     assert not any(m.get("role") == "tool" for m in second_first)
     assert second_first[-1]["content"] == "全新起点"
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+@pytest.mark.usefixtures("_reset_model_cache")
+async def test_sdk_run_soft_skips_update_project_overflow_on_3rd_failure_and_delivers_normal_reply(
+    monkeypatch,
+):
+    """After write_chapter succeeded, 3 consecutive update_project project_field_too_long
+    failures soft-skip update_project instead of tripping tool_failure_circuit_open,
+    inject a one-shot wrap-up reminder with actual write facts, and let the model deliver
+    its normal summary reply cleanly (end_turn, no ERROR, no ITERATION_EXHAUSTED)."""
+    from agent.core.workflow_events import StreamEventType
+    from agent.tools.file_ops.edit import EDIT_ERROR_PROJECT_FIELD_TOO_LONG
+    from agent.tools.tool_context import AgentRequestContext
+
+    req_ctx = AgentRequestContext(project_id="proj-1", user_id="user-1", session_id="sess-1")
+    req_ctx.mark_chapter_body_saved("ch-5", "第5章 破局", file_type="draft")
+    lengths = (2487, 2350, 2212)
+    attempts: list[int] = []
+
+    async def overflowing_update(args):
+        phase = str(args.get("current_phase") or "")
+        attempts.append(len(phase))
+        payload = {
+            "status": "error",
+            "error": f"current_phase 当前传入 {len(phase)} 字，超出 2000 字上限（多出 {len(phase) - 2000} 字）",
+            "error_type": EDIT_ERROR_PROJECT_FIELD_TOO_LONG,
+            "user_message": "项目信息超出字数上限，未保存。",
+            "mutation_applied": False,
+            "field_name": "current_phase",
+            "actual_length": len(phase),
+            "max_length": 2000,
+            "excess": len(phase) - 2000,
+            "recommended_target": 1400,
+        }
+        return {"content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}]}
+
+    def script(index: int) -> list[dict]:
+        if index < 3:
+            args = json.dumps({"current_phase": "进" * lengths[index]}, ensure_ascii=False)
+            return _tool_call_chunks(f"up-{index}", "update_project", args)
+        return _text_chunks("《第5章 破局》已写完并保存，共 3200 字。")
+
+    breaker = ToolFailureBreaker()
+    events, requests, state = await _run_against_local_model(
+        monkeypatch,
+        script,
+        None,
+        tool_impls={"update_project": overflowing_update},
+        state_extra={
+            "request_context": req_ctx,
+            "tool_failure_breaker": breaker,
+        },
+    )
+
+    assert attempts == list(lengths)
+    assert len(requests) == 4
+    assert not breaker.is_open
+    assert breaker.trip is None
+    assert breaker.update_project_soft_skipped is True
+
+    # The 4th model call sees the soft-skip tool result AND the one-shot reminder with saved chapter facts.
+    req4_messages = requests[3]["messages"]
+    assert "update_project_skipped" in _tool_messages(requests[3])[-1]
+    assert req4_messages[-1]["role"] == "user"
+    assert "请立即停止调用 update_project" in req4_messages[-1]["content"]
+    assert "第5章 破局" in req4_messages[-1]["content"]
+
+    types = [e.type for e in events]
+    assert StreamEventType.ERROR not in types
+    assert StreamEventType.ITERATION_EXHAUSTED not in types
+    assert types[-1] == StreamEventType.MESSAGE_END
+    assert events[-1].data["stop_reason"] == "end_turn"
+    reply = "".join(e.data.get("text", "") for e in events if e.type == StreamEventType.TEXT)
+    assert reply == "《第5章 破局》已写完并保存，共 3200 字。"
+    assert state.get("run_items")
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+@pytest.mark.usefixtures("_reset_model_cache")
+async def test_sdk_run_soft_stops_stubborn_4th_update_project_overflow_with_factual_reply(
+    monkeypatch,
+):
+    """If a stubborn model ignores the 3rd-attempt soft-skip reminder and calls update_project
+    with project_field_too_long a 4th time, runner halts synchronously at 4 calls, emits a
+    deterministic factual wrap-up reply naming the saved chapter, and ends cleanly with end_turn
+    (no ERROR, no empty reply, no 5th call)."""
+    from agent.core.workflow_events import StreamEventType
+    from agent.tools.file_ops.edit import EDIT_ERROR_PROJECT_FIELD_TOO_LONG
+    from agent.tools.tool_context import AgentRequestContext
+
+    req_ctx = AgentRequestContext(project_id="proj-1", user_id="user-1", session_id="sess-1")
+    req_ctx.mark_chapter_body_saved("ch-5", "第5章 破局", file_type="draft")
+    lengths = (2487, 2350, 2212, 2100, 2050)
+    attempts: list[int] = []
+
+    async def overflowing_update(args):
+        phase = str(args.get("current_phase") or "")
+        attempts.append(len(phase))
+        payload = {
+            "status": "error",
+            "error": f"current_phase 当前传入 {len(phase)} 字，超出 2000 字上限",
+            "error_type": EDIT_ERROR_PROJECT_FIELD_TOO_LONG,
+            "user_message": "项目信息超出字数上限，未保存。",
+            "mutation_applied": False,
+            "field_name": "current_phase",
+            "actual_length": len(phase),
+            "max_length": 2000,
+            "excess": len(phase) - 2000,
+            "recommended_target": 1400,
+        }
+        return {"content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}]}
+
+    def script(index: int) -> list[dict]:
+        args = json.dumps({"current_phase": "进" * lengths[min(index, len(lengths) - 1)]}, ensure_ascii=False)
+        return _tool_call_chunks(f"up-{index}", "update_project", args)
+
+    breaker = ToolFailureBreaker()
+    events, requests, state = await _run_against_local_model(
+        monkeypatch,
+        script,
+        None,
+        tool_impls={"update_project": overflowing_update},
+        state_extra={
+            "request_context": req_ctx,
+            "tool_failure_breaker": breaker,
+        },
+    )
+
+    # Synchronously halted after the 4th overflow: never reaches a 5th model call.
+    assert attempts == [2487, 2350, 2212, 2100]
+    assert len(requests) == 4
+    assert not breaker.is_open
+    assert breaker.trip is None
+    assert breaker.soft_stop is None  # Consumed cleanly by runner so later runs are not poisoned.
+
+    types = [e.type for e in events]
+    assert StreamEventType.ERROR not in types
+    assert StreamEventType.ITERATION_EXHAUSTED not in types
+    assert types[-1] == StreamEventType.MESSAGE_END
+    assert events[-1].data["stop_reason"] == "end_turn"
+    assert events[-1].data["usage"]["total_tokens"] == 15 * 4
+
+    reply = "".join(e.data.get("text", "") for e in events if e.type == StreamEventType.TEXT)
+    assert "《第5章 破局》已保存" in reply
+    assert "项目记忆字段超出字数上限" in reply
+    assert "run_items" not in state
