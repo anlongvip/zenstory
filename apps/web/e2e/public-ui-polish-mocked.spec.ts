@@ -33,6 +33,17 @@ for (const width of [320, 390, 768, 1440]) {
       await page.getByRole('button', { name: language === 'zh' ? '查看演示' : 'View Demo', exact: true }).click();
       await expect(demo).toBeFocused();
       await expect.poll(() => page.locator('header').evaluate(el => el.getBoundingClientRect().top)).toBe(0);
+      await expect.poll(() => page.evaluate(async () => {
+        let previous = window.scrollY;
+        let stableFrames = 0;
+        for (let frame = 0; frame < 60 && stableFrames < 3; frame += 1) {
+          await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+          const current = window.scrollY;
+          stableFrames = current === previous ? stableFrames + 1 : 0;
+          previous = current;
+        }
+        return stableFrames;
+      })).toBeGreaterThanOrEqual(3);
       for (const control of await demo.getByRole('button').all()) {
         expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(44);
       }
