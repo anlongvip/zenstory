@@ -1,5 +1,5 @@
 import { StrictMode, createContext, useContext } from 'react';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Editor } from '../Editor';
 import { ApiError } from '../../lib/apiClient';
@@ -265,13 +265,17 @@ for (const strict of [false, true]) {
         const view = mount(strict); await settle();
         fireEvent.click(screen.getByRole('button', { name: 'editor:applyChanges' })); await settle();
         if (result === 'success') pending.resolve({ ...fileA, content: 'Reviewed A', updated_at: token2 });
-        else pending.reject(new ApiError(409, 'ERR_CONFLICT', { reason: 'stale_write', current_content: 'Server A conflict', current_updated_at: token2 }));
+        else {
+          vi.useRealTimers();
+          pending.reject(new ApiError(409, 'ERR_CONFLICT', { reason: 'stale_write', current_content: 'Server A conflict', current_updated_at: token2 }));
+        }
         await settle(); view.redraw(); await settle();
         if (result === 'success') {
           expect(mocks.exit).toHaveBeenCalledTimes(1); expect(textarea()).toHaveValue('Reviewed A');
           expect(mocks.refresh).toHaveBeenCalledTimes(1);
         } else {
-          expect(mocks.enter).toHaveBeenCalledWith(fileA.id, 'Reviewed A', 'Server A conflict', 'conflict'); expect(mocks.exit).not.toHaveBeenCalled();
+          await waitFor(() => expect(mocks.enter).toHaveBeenCalledWith(fileA.id, 'Reviewed A', 'Server A conflict', 'conflict'));
+          expect(mocks.exit).not.toHaveBeenCalled();
           mocks.context.diffReviewState = null; view.redraw(); await settle();
         }
         fireEvent.change(textarea(), { target: { value: 'Next reviewed edit' } }); save(); await settle();
