@@ -9,6 +9,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "build:selfhost": "vite build --mode selfhost",
     "build:typecheck": "tsc -b && npm run build",
     "lint:tokens": "node ../../scripts/quality/check-web-css-token-vars.mjs",
     "lint:i18n-keys": "node ../../scripts/quality/check-i18n-defaultvalue-keys.mjs",
