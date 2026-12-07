@@ -56,7 +56,7 @@ export const LanguageSwitcher = ({ className = '', variant = 'icon' }: LanguageS
   const triggerClass =
     variant === 'full'
       ? `flex items-center gap-2 px-3 py-1.5 rounded-lg hover:bg-[hsl(var(--bg-tertiary))] transition-colors text-[hsl(var(--text-secondary))] hover:text-[hsl(var(--text-primary))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--accent-primary)/0.6)] ${className}`
-      : `flex min-h-11 min-w-11 md:min-h-8 md:min-w-8 items-center justify-center gap-1 md:gap-1.5 px-1.5 md:px-2 py-0.5 md:py-1 rounded-lg hover:bg-[hsl(var(--bg-tertiary))] transition-colors text-[hsl(var(--text-secondary))] hover:text-[hsl(var(--text-primary))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--accent-primary)/0.6)] focus-visible:ring-offset-2 focus-visible:ring-offset-[hsl(var(--bg-primary))] ${className}`;
+      : `flex min-h-11 min-w-11 md:min-h-8 md:min-w-8 items-center justify-center gap-1 md:gap-1.5 max-[340px]:px-0.5 px-1.5 md:px-2 py-0.5 md:py-1 rounded-lg hover:bg-[hsl(var(--bg-tertiary))] transition-colors text-[hsl(var(--text-secondary))] hover:text-[hsl(var(--text-primary))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--accent-primary)/0.6)] focus-visible:ring-offset-2 focus-visible:ring-offset-[hsl(var(--bg-primary))] ${className}`;
 
   return (
     <div ref={containerRef} className="relative inline-flex">
