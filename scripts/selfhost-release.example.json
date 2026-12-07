@@ -1,0 +1,8 @@
+{
+  "project_dir": "/opt/zenstory/zenstory-main",
+  "registry": "REPLACE_WITH_GHCR_DEDICATED_DOMAIN.d.1ms.run",
+  "image_prefix": "anlongvip/zenstory",
+  "server_volumes": ["zenstory_uploads:/app/uploads"],
+  "api_origin": "https://xie-api.zhimo.pro",
+  "web_origin": "https://xie.zhimo.pro"
+}
