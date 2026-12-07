@@ -75,7 +75,9 @@ def _make_user_and_project(db_session: Session, monkeypatch, *, tag: str) -> tup
         is_active=True,
     )
     project = Project(name=f"测试作品-{suffix}", owner_id=user.id, project_type="novel")
-    db_session.add_all([user, project])
+    db_session.add(user)
+    db_session.flush()
+    db_session.add(project)
     db_session.commit()
     db_session.refresh(user)
     db_session.refresh(project)
@@ -447,10 +449,20 @@ async def test_client_disconnected_round_metric_preserves_tools_and_stop_reason(
             if tools_emitted.is_set():
                 break
         await iterator.aclose()
-        await asyncio.sleep(0.05)
 
-    db_session.expire_all()
-    row = db_session.exec(select(AgentRoundMetric).where(AgentRoundMetric.agent_run_id == run_id)).one()
+        # Under parallel CI load, disconnect cleanup commits AgentRoundMetric asynchronously;
+        # wait with a bounded poll instead of a fixed 50ms sleep.
+        row = None
+        for _ in range(60):
+            db_session.expire_all()
+            row = db_session.exec(
+                select(AgentRoundMetric).where(AgentRoundMetric.agent_run_id == run_id)
+            ).first()
+            if row is not None:
+                break
+            await asyncio.sleep(0.05)
+
+    assert row is not None
     assert row.client_disconnected is True
     assert row.primary_model == "deepseek-flash"
     assert row.stop_reason == "client_disconnected"

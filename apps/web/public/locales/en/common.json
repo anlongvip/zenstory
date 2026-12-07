@@ -6,6 +6,7 @@
   "confirm": "Confirm",
   "delete": "Delete",
   "save": "Save",
+  "saving": "Saving…",
   "edit": "Edit",
   "create": "Create",
   "close": "Close",
@@ -28,9 +29,9 @@
   "unlimited": "Unlimited",
   "noData": "No data",
   "untitled": "Untitled",
+  "userFallback": "User",
   "showing": "Showing {{from}}–{{to}} of {{total}}",
   "confirmDelete": "Are you sure you want to delete?",
-  "operationSuccess": "Operation successful",
   "operationFailed": "Operation failed",
   "copyFailed": "Couldn't copy. Please copy manually.",
   "errors": {
@@ -38,7 +39,7 @@
   },
   "fileTypes": {
     "folder": "Folder",
-    "lore": "Setting",
+    "lore": "World Note",
     "character": "Character Sheet",
     "outline": "Outline",
     "snippet": "Material",
@@ -56,8 +57,7 @@
   "slogan": "Let AI be your creative partner",
   "userMenu": {
     "profile": "Profile",
-    "settings": "Settings",
-    "logout": "Logout",
+    "logout": "Log out",
     "adminPanel": "Admin Panel",
     "open": "Open user menu",
     "close": "Close user menu",
@@ -66,8 +66,7 @@
   },
   "productMenu": {
     "title": "Products",
-    "aiStory": "AI Story",
-    "aiManga": "AI Manga"
+    "aiStory": "AI Story"
   },
   "separator": ", ",
   "language": {
@@ -75,7 +74,8 @@
     "en": "EN",
     "switchToChinese": "Switch to Chinese",
     "switchToEnglish": "Switch to English",
-    "simplifiedChinese": "Simplified Chinese"
+    "simplifiedChinese": "Simplified Chinese",
+    "select": "Select language"
   },
   "relativeTime": {
     "justNow": "Just now",
@@ -123,17 +123,11 @@
   "projectNotFound": "Project not found",
   "tryAgain": "Try Again",
   "backToDashboard": "Back to Dashboard",
-  "upgradePrompt": {
-    "badge": "Upgrade suggestion"
-  },
   "viewUpgrade": "View upgrade options",
   "viewPlans": "Compare plans",
   "closeModal": "Close modal",
   "clearSearch": "Clear search",
-  "closeSidebar": "Close sidebar",
   "loadingCard": "Loading card…",
-  "loadingTable": "Loading table…",
-  "loadingText": "Loading text…",
   "errorBoundary": {
     "title": "Something went wrong",
     "pageDescription": "The page hit an unexpected error. Reload to continue; your saved work is not affected.",

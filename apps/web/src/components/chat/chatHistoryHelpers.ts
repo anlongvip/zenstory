@@ -25,8 +25,31 @@ import {
 export const clampNumber = (value: number, min: number, max: number): number =>
   Math.min(max, Math.max(min, value));
 
-const LEGACY_ASSISTANT_SESSION_TITLES = new Set(["AI 助手对话", "AI Assistant"]);
-const LEGACY_NEW_CHAT_SESSION_TITLES = new Set(["新对话", "New Chat"]);
+const LEGACY_ASSISTANT_SESSION_TITLES = new Set([
+  "AI 助手对话",
+  "AI 助手對話",
+  "AI Assistant",
+  "Asisten AI",
+  "Assistente de IA",
+  "Asistente de IA",
+  "AIアシスタント",
+  "AI アシスタント",
+  "AI 어시스턴트",
+  "Trợ lý AI",
+]);
+const LEGACY_NEW_CHAT_SESSION_TITLES = new Set([
+  "新对话",
+  "新對話",
+  "New Chat",
+  "Obrolan Baru",
+  "Nova conversa",
+  "Nova Conversa",
+  "Nuevo Chat",
+  "新しいチャット",
+  "새 대화",
+  "Cuộc trò chuyện mới",
+  "Trò chuyện mới",
+]);
 
 /**
  * Localize legacy default chat session titles ("AI 助手对话" / "AI Assistant" / "新对话" / "New Chat")
@@ -135,6 +158,7 @@ export const parseMessageStatusCardsFromMetadata = (
         const reason = (card as { reason?: unknown }).reason;
         const lastAgent = (card as { lastAgent?: unknown }).lastAgent;
         const limit = (card as { limit?: unknown }).limit;
+        const savedFiles = (card as { savedFiles?: unknown }).savedFiles;
         const unfinished = parseIterationExhaustedFiles(
           (card as { unfinishedFiles?: unknown }).unfinishedFiles,
           (card as { rolledBackFiles?: unknown }).rolledBackFiles,
@@ -150,6 +174,7 @@ export const parseMessageStatusCardsFromMetadata = (
               ? layer
               : undefined,
           ...unfinished,
+          ...(typeof savedFiles === "boolean" ? { savedFiles } : {}),
           iterationsUsed: typeof iterationsUsed === "number" ? iterationsUsed : undefined,
           maxIterations: typeof maxIterations === "number" ? maxIterations : undefined,
           reason: typeof reason === "string" ? reason : undefined,
@@ -373,6 +398,7 @@ export function isUnseenSteeringMetadata(metadata: Record<string, unknown> | nul
 export function mergeEarlierHistoryMessages(
   fetchedHistory: Message[],
   currentMessages: Message[],
+  options?: { cursorPrepend?: boolean },
 ): Message[] {
   if (currentMessages.length === 0) return fetchedHistory;
   if (fetchedHistory.length === 0) return currentMessages;
@@ -401,20 +427,23 @@ export function mergeEarlierHistoryMessages(
   if (anchorIndex !== -1) {
     earlierCandidates = fetchedHistory.slice(0, anchorIndex);
   } else {
-    // currentMessages[0] is absent from the fetched window (e.g. >35 new messages or
-    // un-synced optimistic IDs). Only prepend if every fetched message is strictly
-    // older than currentMessages[0] and does not overlap any existing message.
+    // currentMessages[0] is absent from the fetched window (e.g. cursor pagination where
+    // the anchor precedes the window, >35 new messages, or a missing-anchor fallback).
+    // With `cursorPrepend`, allow millisecond ties (<= anchorMs) while still rejecting
+    // strictly newer fallback rows (> anchorMs) or overlapping entries.
     const anchorMs = anchor.timestamp instanceof Date ? anchor.timestamp.getTime() : NaN;
-    const allStrictlyOlder =
+    const allowTimestampTie = Boolean(options?.cursorPrepend);
+    const allEarlier =
       Number.isFinite(anchorMs) &&
       fetchedHistory.every((msg) => {
         const msgMs = msg.timestamp instanceof Date ? msg.timestamp.getTime() : NaN;
         const overlapsCurrent =
           currentKeys.has(msg.id) ||
           (msg.backendMessageId ? currentKeys.has(msg.backendMessageId) : false);
-        return Number.isFinite(msgMs) && msgMs < anchorMs && !overlapsCurrent;
+        const precedesAnchor = allowTimestampTie ? msgMs <= anchorMs : msgMs < anchorMs;
+        return Number.isFinite(msgMs) && precedesAnchor && !overlapsCurrent;
       });
-    if (!allStrictlyOlder) {
+    if (!allEarlier) {
       return currentMessages;
     }
     earlierCandidates = fetchedHistory;
@@ -428,4 +457,57 @@ export function mergeEarlierHistoryMessages(
 
   if (earlierMessages.length === 0) return currentMessages;
   return [...earlierMessages, ...currentMessages];
+}
+
+/**
+ * Merge newly persisted messages fetched via `after_id` cursor on SSE disconnect
+ * reconcile without wiping earlier messages already loaded in the chat timeline.
+ */
+export function mergeReconciledMessages(
+  prev: Message[],
+  mappedRecent: Message[],
+  afterBackendId?: string | null,
+): Message[] {
+  const recentBackendIds = new Set(
+    mappedRecent
+      .map((item) => item.backendMessageId)
+      .filter((id): id is string => Boolean(id)),
+  );
+  const firstOverlapIndex = prev.findIndex(
+    (item) => item.backendMessageId && recentBackendIds.has(item.backendMessageId),
+  );
+  if (firstOverlapIndex > 0) {
+    return [...prev.slice(0, firstOverlapIndex), ...mappedRecent];
+  }
+  if (firstOverlapIndex === 0) {
+    return mappedRecent;
+  }
+
+  if (afterBackendId) {
+    const afterAnchorIndex = prev.findIndex(
+      (item) => item.backendMessageId === afterBackendId || item.id === afterBackendId,
+    );
+    if (afterAnchorIndex !== -1) {
+      const prefix = prev.slice(0, afterAnchorIndex + 1);
+      const trailing = prev.slice(afterAnchorIndex + 1);
+      const recentHasUser = mappedRecent.some((item) => item.role === "user");
+      const preservedOptimisticUsers = recentHasUser
+        ? []
+        : trailing.filter((item) => item.role === "user" && !item.backendMessageId);
+      return [...prefix, ...preservedOptimisticUsers, ...mappedRecent];
+    }
+    const existingKeys = new Set<string>();
+    for (const item of prev) {
+      existingKeys.add(item.id);
+      if (item.backendMessageId) existingKeys.add(item.backendMessageId);
+    }
+    const dedupedNew = mappedRecent.filter(
+      (item) =>
+        !existingKeys.has(item.id) &&
+        !(item.backendMessageId && existingKeys.has(item.backendMessageId)),
+    );
+    return [...prev, ...dedupedNew];
+  }
+
+  return mappedRecent;
 }

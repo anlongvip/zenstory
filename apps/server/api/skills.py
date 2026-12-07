@@ -11,18 +11,19 @@ Provides FastAPI router for skill management:
 - GET/PUT/DELETE /skills/{id}/resources - Manage skill resource files
 """
 
-import asyncio
 import json
 from collections import Counter
 from collections.abc import Callable, Coroutine
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, File, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Header, Query, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, BeforeValidator, Field
 from sqlalchemy import case, delete, update
+from sqlalchemy.orm import defer
 from sqlmodel import Session, col, select
 
 from agent.skills.package import (
@@ -34,13 +35,19 @@ from agent.skills.package import (
     SkillPackageError,
     strip_nul_chars,
 )
-from config.datetime_utils import utcnow
+from config.datetime_utils import normalize_datetime_to_utc, utcnow
 from config.official_skill_translations import localized_skill_text
 from core.error_codes import ErrorCode
 from core.error_handler import APIException
-from core.i18n import get_accept_language
+from core.http_etag import (
+    apply_conditional_headers,
+    build_not_modified_response,
+    if_none_match_matches,
+    weak_etag_from_hash,
+)
+from core.i18n import resolve_user_language
 from core.permissions import require_custom_skill_slot
-from database import get_session
+from database import get_session, session_scope
 from models import PublicSkill, User, UserAddedSkill, UserSkill
 from services import skill_package_service
 from services.core.auth_service import get_current_active_user
@@ -121,6 +128,15 @@ class UpdateSkillRequest(BaseModel):
 # ==================== Helpers ====================
 
 
+def _resolve_request_language(
+    session: Session = Depends(get_session),
+    current_user: User = Depends(get_current_active_user),
+    accept_language: str | None = Header(None, alias="Accept-Language"),
+) -> str:
+    """Resolve response language from Accept-Language header with authenticated ui_language fallback."""
+    return resolve_user_language(session, getattr(current_user, "id", None), accept_language)
+
+
 def _matches_skill_search(search: str | None, *fields: str | None) -> bool:
     if not search:
         return True
@@ -167,43 +183,118 @@ def _resolve_official_skill_target(
     return public, link
 
 
-# ==================== Endpoints ====================
+def _build_user_skill_response(
+    db_skill: UserSkill,
+    *,
+    resource_count: int = 0,
+    share_status: str | None = None,
+    triggers: list[str] | None = None,
+    include_instructions: bool = True,
+) -> SkillResponse:
+    parsed_triggers = (
+        triggers
+        if triggers is not None
+        else skill_package_service.parse_skill_json_array(
+            db_skill.triggers,
+            field_name="user_skill.triggers",
+            record_id=db_skill.id,
+        )
+    )
+    return SkillResponse(
+        id=db_skill.id,
+        name=db_skill.name,
+        description=db_skill.description,
+        triggers=parsed_triggers,
+        instructions=db_skill.instructions if include_instructions else "",
+        source="user",
+        is_active=db_skill.is_active,
+        resource_count=resource_count,
+        share_status=share_status,
+        created_at=db_skill.created_at,
+        updated_at=db_skill.updated_at,
+    )
 
 
-@router.get("", response_model=SkillListResponse)
-async def list_skills(
-    search: str | None = None,
-    session: Session = Depends(get_session),
-    current_user: User = Depends(get_current_active_user),
-    language: str = Depends(get_accept_language),
-) -> SkillListResponse:
-    """List all skills for current user (custom + added community + active official).
+def _build_public_skill_response(
+    public: PublicSkill,
+    *,
+    link: UserAddedSkill | None = None,
+    language: str = "zh",
+    display_name: str | None = None,
+    localized_desc: str | None = None,
+    resource_count: int = 0,
+    is_active: bool | None = None,
+    include_instructions: bool = True,
+) -> SkillResponse:
+    if display_name is None:
+        loc_name, loc_desc = localized_skill_text(
+            source=public.source,
+            name=public.name,
+            description=public.description,
+            language=language,
+        )
+        display_name = link.custom_name if link and link.custom_name else loc_name
+        localized_desc = loc_desc
+    hidden = skill_package_service.instructions_hidden_from_users(public)
+    triggers = skill_package_service.parse_skill_json_array(
+        public.tags,
+        field_name="public_skill.tags",
+        record_id=public.id,
+    )
+    resolved_active = is_active if is_active is not None else (link.is_active if link is not None else True)
+    return SkillResponse(
+        id=link.id if link is not None else public.id,
+        name=display_name,
+        description=localized_desc,
+        triggers=triggers,
+        instructions="" if (hidden or not include_instructions) else public.instructions,
+        instructions_hidden=hidden,
+        source="added",
+        is_active=resolved_active,
+        resource_count=resource_count,
+    )
 
-    Args:
-        search: Optional search query to filter skills by name or description (case-insensitive)
-    """
-    skills: list[SkillResponse] = []
+
+def _query_user_skill_sets(
+    session: Session,
+    user_id: str,
+    search: str | None,
+    language: str,
+    *,
+    order_custom: bool = False,
+    include_instructions: bool = True,
+) -> tuple[
+    list[UserSkill],
+    list[tuple[UserAddedSkill, PublicSkill]],
+    list[tuple[PublicSkill, UserAddedSkill | None, str, str | None]],
+]:
     search_pattern = f"%{search}%" if search else None
 
-    # 1. User's custom skills
-    stmt = (
+    user_options = [defer(UserSkill.skill_metadata)]
+    if not include_instructions:
+        user_options.append(defer(UserSkill.instructions))
+    user_stmt = (
         select(UserSkill)
-        .where(UserSkill.user_id == current_user.id)
-        .order_by(UserSkill.created_at, UserSkill.id)
+        .options(*user_options)
+        .where(UserSkill.user_id == user_id)
     )
+    if order_custom:
+        user_stmt = user_stmt.order_by(UserSkill.created_at, UserSkill.id)
     if search_pattern:
-        stmt = stmt.where(
-            (UserSkill.name.ilike(search_pattern)) |
-            (UserSkill.description.ilike(search_pattern))
+        user_stmt = user_stmt.where(
+            (UserSkill.name.ilike(search_pattern)) | (UserSkill.description.ilike(search_pattern))
         )
-    user_skills = session.exec(stmt).all()
+    user_skills = list(session.exec(user_stmt).all())
 
-    # 2. User's added non-official public skills
+    community_options = [defer(PublicSkill.skill_metadata)]
+    if not include_instructions:
+        community_options.append(defer(PublicSkill.instructions))
     community_stmt = (
         select(UserAddedSkill, PublicSkill)
+        .options(*community_options)
         .join(PublicSkill, UserAddedSkill.public_skill_id == PublicSkill.id)
         .where(
-            UserAddedSkill.user_id == current_user.id,
+            UserAddedSkill.user_id == user_id,
             UserAddedSkill.is_active,
             # 与 load_active_skills 口径一致：下架/驳回的公共技能不再出现在列表里
             PublicSkill.status == "approved",
@@ -217,24 +308,92 @@ async def list_skills(
             | (PublicSkill.description.ilike(search_pattern))
             | (UserAddedSkill.custom_name.ilike(search_pattern))
         )
-    community_results = session.exec(community_stmt).all()
+    community_results = list(session.exec(community_stmt).all())
 
-    # 3. Active approved official skills (default-enabled unless opted out)
     official_entries: list[tuple[PublicSkill, UserAddedSkill | None, str, str | None]] = []
-    for public, link in skill_package_service.list_active_official_skills(session, current_user.id):
+    for public, link in skill_package_service.list_active_official_skills(session, user_id):
         localized_name, localized_desc = localized_skill_text(
             source=public.source,
             name=public.name,
             description=public.description,
             language=language,
         )
-        display_name = (link.custom_name if link and link.custom_name else localized_name)
+        display_name = link.custom_name if link and link.custom_name else localized_name
         if not _matches_skill_search(
             search, display_name, localized_desc, public.name, public.description
         ):
             continue
         official_entries.append((public, link, display_name, localized_desc))
 
+    return user_skills, community_results, official_entries
+
+
+# ==================== Endpoints ====================
+
+
+def _build_skills_list_etag(
+    *,
+    user_id: str,
+    language: str,
+    include_instructions: bool,
+    search: str | None,
+    user_skills: list[UserSkill],
+    community_results: list[tuple[UserAddedSkill, PublicSkill]],
+    official_entries: list[tuple[PublicSkill, UserAddedSkill | None, str, str | None]],
+    user_resource_counts: dict[str, int],
+    public_resource_counts: dict[str, int],
+    share_statuses: dict[str, str],
+) -> str:
+    def _ts(dt: datetime | None) -> str:
+        return normalize_datetime_to_utc(dt).isoformat() if dt is not None else ""
+
+    parts: list[str] = [
+        f"skills:{user_id}:{language}:{int(include_instructions)}:{search or ''}"
+    ]
+    for db_skill in user_skills:
+        parts.append(
+            f"u:{db_skill.id}:{_ts(db_skill.updated_at)}:{int(db_skill.is_active)}:"
+            f"{user_resource_counts.get(db_skill.id, 0)}:{share_statuses.get(db_skill.id) or ''}"
+        )
+    for added, public in community_results:
+        parts.append(
+            f"c:{added.id}:{public.id}:{_ts(public.updated_at)}:"
+            f"{int(added.is_active)}:{added.custom_name or ''}:"
+            f"{public_resource_counts.get(public.id, 0)}"
+        )
+    for public, link, display_name, localized_desc in official_entries:
+        link_id = link.id if link is not None else ""
+        parts.append(
+            f"o:{link_id}:{public.id}:{_ts(public.updated_at)}:"
+            f"{display_name}:{localized_desc or ''}:{public_resource_counts.get(public.id, 0)}"
+        )
+    return weak_etag_from_hash("|".join(parts))
+
+
+@router.get("", response_model=SkillListResponse)
+def list_skills(
+    response: Response,
+    search: str | None = None,
+    session: Session = Depends(get_session),
+    current_user: User = Depends(get_current_active_user),
+    language: str = Depends(_resolve_request_language),
+    include_instructions: Annotated[
+        bool,
+        Query(description="Whether to include full skill instructions in list items (default: true)"),
+    ] = True,
+    if_none_match: Annotated[str | None, Header(alias="If-None-Match")] = None,
+) -> SkillListResponse | Response:
+    """List all skills for current user (custom + added community + active official)."""
+    # Defer instructions during conditional validation so 304 avoids reading TOAST instructions.
+    initial_include_instructions = include_instructions and not bool(if_none_match)
+    user_skills, community_results, official_entries = _query_user_skill_sets(
+        session,
+        current_user.id,
+        search,
+        language,
+        order_custom=True,
+        include_instructions=initial_include_instructions,
+    )
     user_resource_counts, public_resource_counts = skill_package_service.count_resources(
         session,
         user_skill_ids=[db_skill.id for db_skill in user_skills],
@@ -245,73 +404,91 @@ async def list_skills(
     )
     share_statuses = skill_package_service.get_share_statuses(session, user_skills)
 
-    for db_skill in user_skills:
-        triggers = skill_package_service.parse_skill_json_array(
-            db_skill.triggers,
-            field_name="user_skill.triggers",
-            record_id=db_skill.id,
+    etag = _build_skills_list_etag(
+        user_id=current_user.id,
+        language=language,
+        include_instructions=include_instructions,
+        search=search,
+        user_skills=user_skills,
+        community_results=community_results,
+        official_entries=official_entries,
+        user_resource_counts=user_resource_counts,
+        public_resource_counts=public_resource_counts,
+        share_statuses=share_statuses,
+    )
+    if if_none_match_matches(if_none_match, etag):
+        return build_not_modified_response(etag)
+
+    if include_instructions and not initial_include_instructions:
+        user_skills, community_results, official_entries = _query_user_skill_sets(
+            session,
+            current_user.id,
+            search,
+            language,
+            order_custom=True,
+            include_instructions=True,
         )
-        skills.append(SkillResponse(
-            id=db_skill.id,
-            name=db_skill.name,
-            description=db_skill.description,
-            triggers=triggers,
-            instructions=db_skill.instructions,
-            source="user",
-            is_active=db_skill.is_active,
+        user_resource_counts, public_resource_counts = skill_package_service.count_resources(
+            session,
+            user_skill_ids=[db_skill.id for db_skill in user_skills],
+            public_skill_ids=(
+                [public.id for _added, public in community_results]
+                + [public.id for public, _link, _name, _desc in official_entries]
+            ),
+        )
+        share_statuses = skill_package_service.get_share_statuses(session, user_skills)
+        etag = _build_skills_list_etag(
+            user_id=current_user.id,
+            language=language,
+            include_instructions=include_instructions,
+            search=search,
+            user_skills=user_skills,
+            community_results=community_results,
+            official_entries=official_entries,
+            user_resource_counts=user_resource_counts,
+            public_resource_counts=public_resource_counts,
+            share_statuses=share_statuses,
+        )
+
+    skills: list[SkillResponse] = [
+        _build_user_skill_response(
+            db_skill,
             resource_count=user_resource_counts.get(db_skill.id, 0),
             share_status=share_statuses.get(db_skill.id),
-            created_at=db_skill.created_at,
-            updated_at=db_skill.updated_at,
-        ))
-
-    for added, public in community_results:
-        triggers = skill_package_service.parse_skill_json_array(
-            public.tags,
-            field_name="public_skill.tags",
-            record_id=public.id,
+            include_instructions=include_instructions,
         )
-        hidden = skill_package_service.instructions_hidden_from_users(public)
-        name, description = localized_skill_text(
-            source=public.source, name=public.name, description=public.description, language=language
-        )
-        skills.append(SkillResponse(
-            id=added.id,
-            name=added.custom_name or name,
-            description=description,
-            triggers=triggers,
-            instructions="" if hidden else public.instructions,
-            instructions_hidden=hidden,
-            source="added",
-            is_active=added.is_active,
+        for db_skill in user_skills
+    ]
+    skills.extend(
+        _build_public_skill_response(
+            public,
+            link=added,
+            language=language,
             resource_count=public_resource_counts.get(public.id, 0),
-        ))
-
-    for public, link, display_name, localized_desc in official_entries:
-        triggers = skill_package_service.parse_skill_json_array(
-            public.tags,
-            field_name="public_skill.tags",
-            record_id=public.id,
+            include_instructions=include_instructions,
         )
-        hidden = skill_package_service.instructions_hidden_from_users(public)
-        skills.append(SkillResponse(
-            id=link.id if link is not None else public.id,
-            name=display_name,
-            description=localized_desc,
-            triggers=triggers,
-            instructions="" if hidden else public.instructions,
-            instructions_hidden=hidden,
-            source="added",
+        for added, public in community_results
+    )
+    skills.extend(
+        _build_public_skill_response(
+            public,
+            link=link,
+            display_name=display_name,
+            localized_desc=localized_desc,
+            resource_count=public_resource_counts.get(public.id, 0),
             is_active=True,
-            resource_count=public_resource_counts.get(public.id, 0),
-        ))
+            include_instructions=include_instructions,
+        )
+        for public, link, display_name, localized_desc in official_entries
+    )
 
     log_with_context(logger, 20, "Skills listed", user_id=current_user.id, count=len(skills))
+    apply_conditional_headers(response, etag)
     return SkillListResponse(skills=skills, total=len(skills))
 
 
 @router.post("", response_model=SkillResponse)
-async def create_skill(
+def create_skill(
     request: CreateSkillRequest,
     session: Session = Depends(get_session),
     current_user: User = Depends(get_current_active_user),
@@ -330,26 +507,16 @@ async def create_skill(
     session.refresh(db_skill)
 
     log_with_context(logger, 20, "Skill created", user_id=current_user.id, skill_id=db_skill.id)
-    return SkillResponse(
-        id=db_skill.id,
-        name=db_skill.name,
-        description=db_skill.description,
-        triggers=request.triggers,
-        instructions=db_skill.instructions,
-        source="user",
-        is_active=db_skill.is_active,
-        created_at=db_skill.created_at,
-        updated_at=db_skill.updated_at,
-    )
+    return _build_user_skill_response(db_skill, triggers=request.triggers)
 
 
 @router.put("/{skill_id}", response_model=SkillResponse)
-async def update_skill(
+def update_skill(
     skill_id: str,
     request: UpdateSkillRequest,
     session: Session = Depends(get_session),
     current_user: User = Depends(get_current_active_user),
-    language: str = Depends(get_accept_language),
+    language: str = Depends(_resolve_request_language),
 ) -> SkillResponse:
     """Update a user skill, or toggle is_active for a built-in official skill."""
     stmt = select(UserSkill).where(
@@ -385,30 +552,13 @@ async def update_skill(
             )
             session.commit()
             session.refresh(link)
-        triggers = skill_package_service.parse_skill_json_array(
-            public.tags,
-            field_name="public_skill.tags",
-            record_id=public.id,
-        )
         _, public_resource_counts = skill_package_service.count_resources(
             session, public_skill_ids=[public.id]
         )
-        localized_name, localized_desc = localized_skill_text(
-            source=public.source,
-            name=public.name,
-            description=public.description,
+        return _build_public_skill_response(
+            public,
+            link=link,
             language=language,
-        )
-        hidden = skill_package_service.instructions_hidden_from_users(public)
-        return SkillResponse(
-            id=link.id if link is not None else public.id,
-            name=(link.custom_name if link and link.custom_name else localized_name),
-            description=localized_desc,
-            triggers=triggers,
-            instructions="" if hidden else public.instructions,
-            instructions_hidden=hidden,
-            source="added",
-            is_active=link.is_active if link is not None else True,
             resource_count=public_resource_counts.get(public.id, 0),
         )
 
@@ -430,31 +580,17 @@ async def update_skill(
     session.commit()
     session.refresh(db_skill)
 
-    triggers = skill_package_service.parse_skill_json_array(
-        db_skill.triggers,
-        field_name="user_skill.triggers",
-        record_id=db_skill.id,
-    )
     user_resource_counts, _ = skill_package_service.count_resources(
         session, user_skill_ids=[db_skill.id]
     )
     log_with_context(logger, 20, "Skill updated", skill_id=skill_id)
-    return SkillResponse(
-        id=db_skill.id,
-        name=db_skill.name,
-        description=db_skill.description,
-        triggers=triggers,
-        instructions=db_skill.instructions,
-        source="user",
-        is_active=db_skill.is_active,
-        resource_count=user_resource_counts.get(db_skill.id, 0),
-        created_at=db_skill.created_at,
-        updated_at=db_skill.updated_at,
+    return _build_user_skill_response(
+        db_skill, resource_count=user_resource_counts.get(db_skill.id, 0)
     )
 
 
 @router.delete("/{skill_id}")
-async def delete_skill(
+def delete_skill(
     skill_id: str,
     session: Session = Depends(get_session),
     current_user: User = Depends(get_current_active_user),
@@ -525,75 +661,40 @@ class MySkillsResponse(BaseModel):
 
 
 @router.get("/my-skills", response_model=MySkillsResponse)
-async def get_my_skills(
+def get_my_skills(
     search: str | None = None,
     session: Session = Depends(get_session),
     current_user: User = Depends(get_current_active_user),
-    language: str = Depends(get_accept_language),
+    language: str = Depends(_resolve_request_language),
+    include_instructions: Annotated[
+        bool,
+        Query(description="Whether to include full skill instructions in list items (default: true)"),
+    ] = True,
 ) -> MySkillsResponse:
-    """Get all skills for current user (custom + added from public).
-
-    Args:
-        search: Optional search query to filter skills by name or description (case-insensitive)
-    """
-    search_pattern = f"%{search}%" if search else None
-
-    # Get user's custom skills
-    user_stmt = select(UserSkill).where(UserSkill.user_id == current_user.id)
-    if search_pattern:
-        user_stmt = user_stmt.where(
-            (UserSkill.name.ilike(search_pattern)) |
-            (UserSkill.description.ilike(search_pattern))
-        )
-    user_skills_db = session.exec(user_stmt).all()
+    """Get all skills for current user (custom + added from public)."""
+    user_skills_db, community_results, official_entries = _query_user_skill_sets(
+        session,
+        current_user.id,
+        search,
+        language,
+        include_instructions=include_instructions,
+    )
     user_resource_counts, _ = skill_package_service.count_resources(
         session, user_skill_ids=[db_skill.id for db_skill in user_skills_db]
     )
     share_statuses = skill_package_service.get_share_statuses(session, user_skills_db)
 
-    user_skills = []
-    for db_skill in user_skills_db:
-        triggers = skill_package_service.parse_skill_json_array(
-            db_skill.triggers,
-            field_name="user_skill.triggers",
-            record_id=db_skill.id,
-        )
-        user_skills.append(SkillResponse(
-            id=db_skill.id,
-            name=db_skill.name,
-            description=db_skill.description,
-            triggers=triggers,
-            instructions=db_skill.instructions,
-            source="user",
-            is_active=db_skill.is_active,
+    user_skills = [
+        _build_user_skill_response(
+            db_skill,
             resource_count=user_resource_counts.get(db_skill.id, 0),
             share_status=share_statuses.get(db_skill.id),
-            created_at=db_skill.created_at,
-            updated_at=db_skill.updated_at,
-        ))
-
-    # Get user's added non-official public skills
-    community_stmt = (
-        select(UserAddedSkill, PublicSkill)
-        .join(PublicSkill, UserAddedSkill.public_skill_id == PublicSkill.id)
-        .where(
-            UserAddedSkill.user_id == current_user.id,
-            UserAddedSkill.is_active,
-            # 与 load_active_skills 口径一致：下架/驳回的公共技能不再出现在列表里
-            PublicSkill.status == "approved",
-            PublicSkill.source != "official",
+            include_instructions=include_instructions,
         )
-        .order_by(UserAddedSkill.added_at, UserAddedSkill.id)
-    )
-    if search_pattern:
-        community_stmt = community_stmt.where(
-            (PublicSkill.name.ilike(search_pattern))
-            | (PublicSkill.description.ilike(search_pattern))
-            | (UserAddedSkill.custom_name.ilike(search_pattern))
-        )
-    community_results = session.exec(community_stmt).all()
+        for db_skill in user_skills_db
+    ]
 
-    added_skills = []
+    added_skills: list[AddedSkillResponse] = []
     for added, public in community_results:
         hidden = skill_package_service.instructions_hidden_from_users(public)
         name, description = localized_skill_text(
@@ -604,34 +705,21 @@ async def get_my_skills(
             public_skill_id=public.id,
             name=added.custom_name or name,
             description=description,
-            instructions="" if hidden else public.instructions,
+            instructions="" if (hidden or not include_instructions) else public.instructions,
             instructions_hidden=hidden,
             category=public.category,
             source="added",
             is_active=added.is_active,
             added_at=added.added_at,
         ))
-
-    # Active approved official skills (built-in by default unless opted out)
-    for public, link in skill_package_service.list_active_official_skills(session, current_user.id):
+    for public, link, display_name, localized_desc in official_entries:
         hidden = skill_package_service.instructions_hidden_from_users(public)
-        localized_name, localized_desc = localized_skill_text(
-            source=public.source,
-            name=public.name,
-            description=public.description,
-            language=language,
-        )
-        display_name = (link.custom_name if link and link.custom_name else localized_name)
-        if not _matches_skill_search(
-            search, display_name, localized_desc, public.name, public.description
-        ):
-            continue
         added_skills.append(AddedSkillResponse(
             id=link.id if link is not None else public.id,
             public_skill_id=public.id,
             name=display_name,
             description=localized_desc,
-            instructions="" if hidden else public.instructions,
+            instructions="" if (hidden or not include_instructions) else public.instructions,
             instructions_hidden=hidden,
             category=public.category,
             source="added",
@@ -641,11 +729,40 @@ async def get_my_skills(
 
     total = len(user_skills) + len(added_skills)
     log_with_context(logger, 20, "My skills listed", user_id=current_user.id, total=total)
+    return MySkillsResponse(user_skills=user_skills, added_skills=added_skills, total=total)
 
-    return MySkillsResponse(
-        user_skills=user_skills,
-        added_skills=added_skills,
-        total=total,
+
+@router.get("/{skill_id}", response_model=SkillResponse)
+def get_skill(
+    skill_id: str,
+    session: Session = Depends(get_session),
+    current_user: User = Depends(get_current_active_user),
+    language: str = Depends(_resolve_request_language),
+) -> SkillResponse:
+    """Get full details (including visible instructions) for an own or added skill."""
+    owned = skill_package_service.resolve_owned_skill(session, current_user.id, skill_id)
+    if owned.user_skill is not None:
+        db_skill = owned.user_skill
+        user_resource_counts, _ = skill_package_service.count_resources(
+            session, user_skill_ids=[db_skill.id]
+        )
+        share_statuses = skill_package_service.get_share_statuses(session, [db_skill])
+        return _build_user_skill_response(
+            db_skill,
+            resource_count=user_resource_counts.get(db_skill.id, 0),
+            share_status=share_statuses.get(db_skill.id),
+        )
+
+    assert owned.public_skill is not None
+    public = owned.public_skill
+    _, public_resource_counts = skill_package_service.count_resources(
+        session, public_skill_ids=[public.id]
+    )
+    return _build_public_skill_response(
+        public,
+        link=owned.added,
+        language=language,
+        resource_count=public_resource_counts.get(public.id, 0),
     )
 
 
@@ -665,7 +782,7 @@ class ShareSkillResponse(BaseModel):
 
 
 @router.post("/{skill_id}/share", response_model=ShareSkillResponse)
-async def share_skill(
+def share_skill(
     skill_id: str,
     request: ShareSkillRequest,
     session: Session = Depends(get_session),
@@ -770,11 +887,10 @@ class BatchUpdateResponse(BaseModel):
     message: str
 
 
-@router.post("/batch-update", response_model=BatchUpdateResponse)
-async def batch_update_skills(
+def _batch_update_skills_sync(
     request: BatchUpdateRequest,
-    session: Session = Depends(get_session),
-    current_user: User = Depends(get_current_active_user),
+    session: Session,
+    current_user: User,
 ) -> BatchUpdateResponse:
     """Batch update skills (enable/disable/delete).
 
@@ -917,6 +1033,16 @@ async def batch_update_skills(
     )
 
 
+@router.post("/batch-update", response_model=BatchUpdateResponse)
+def batch_update_skills(
+    request: BatchUpdateRequest,
+    session: Session = Depends(get_session),
+    current_user: User = Depends(get_current_active_user),
+) -> BatchUpdateResponse:
+    """Batch update skills (enable/disable/delete) in FastAPI's worker threadpool."""
+    return _batch_update_skills_sync(request, session, current_user)
+
+
 # ==================== Skill Package Endpoints ====================
 
 
@@ -987,7 +1113,6 @@ class _ImportUploadRoute(APIRoute):
 
 async def import_skill(
     file: UploadFile = File(...),
-    session: Session = Depends(get_session),
     current_user: User = Depends(get_current_active_user),
 ) -> ImportSkillResponse:
     """Import a standard skill package (.zip) or a single SKILL.md (.md).
@@ -1000,36 +1125,28 @@ async def import_skill(
         raise skill_package_service.package_error_to_api(exc) from exc
     data = await file.read(skill_package_service.MAX_UPLOAD_READ_BYTES)
     # 解压、YAML 解析、校验都是纯 CPU 工作，放到线程池里跑，不阻塞事件循环；
-    # 落库只有几条 INSERT，沿用本文件其他端点的做法留在请求 session 上。
-    parsed = await asyncio.to_thread(
+    # 落库在线程池里打开短生命周期 session_scope()，避免跨 await 占用连接池槽位。
+    parsed = await run_in_threadpool(
         skill_package_service.parse_skill_upload, file.filename, data
     )
-    require_custom_skill_slot(session, current_user.id)
-    db_skill, warnings = skill_package_service.import_skill_package(
-        session, current_user.id, file.filename, data, parsed=parsed
-    )
-    user_resource_counts, _ = skill_package_service.count_resources(
-        session, user_skill_ids=[db_skill.id]
-    )
-    return ImportSkillResponse(
-        skill=SkillResponse(
-            id=db_skill.id,
-            name=db_skill.name,
-            description=db_skill.description,
-            triggers=skill_package_service.parse_skill_json_array(
-                db_skill.triggers,
-                field_name="user_skill.triggers",
-                record_id=db_skill.id,
-            ),
-            instructions=db_skill.instructions,
-            source="user",
-            is_active=db_skill.is_active,
-            resource_count=user_resource_counts.get(db_skill.id, 0),
-            created_at=db_skill.created_at,
-            updated_at=db_skill.updated_at,
-        ),
-        warnings=warnings,
-    )
+
+    def _persist_import() -> ImportSkillResponse:
+        with session_scope() as session:
+            require_custom_skill_slot(session, current_user.id)
+            db_skill, warnings = skill_package_service.import_skill_package(
+                session, current_user.id, file.filename, data, parsed=parsed
+            )
+            user_resource_counts, _ = skill_package_service.count_resources(
+                session, user_skill_ids=[db_skill.id]
+            )
+            return ImportSkillResponse(
+                skill=_build_user_skill_response(
+                    db_skill, resource_count=user_resource_counts.get(db_skill.id, 0)
+                ),
+                warnings=warnings,
+            )
+
+    return await run_in_threadpool(_persist_import)
 
 
 router.add_api_route(
@@ -1042,7 +1159,7 @@ router.add_api_route(
 
 
 @router.get("/{skill_id}/export")
-async def export_skill(
+def export_skill(
     skill_id: str,
     session: Session = Depends(get_session),
     current_user: User = Depends(get_current_active_user),
@@ -1057,7 +1174,7 @@ async def export_skill(
 
 
 @router.get("/{skill_id}/resources", response_model=SkillResourceListResponse)
-async def list_skill_resources(
+def list_skill_resources(
     skill_id: str,
     session: Session = Depends(get_session),
     current_user: User = Depends(get_current_active_user),
@@ -1073,7 +1190,7 @@ async def list_skill_resources(
 
 
 @router.get("/{skill_id}/resources/content", response_model=SkillResourceContentResponse)
-async def get_skill_resource_content(
+def get_skill_resource_content(
     skill_id: str,
     path: str = Query(..., description="Resource path, e.g. references/style.md"),
     session: Session = Depends(get_session),
@@ -1085,7 +1202,7 @@ async def get_skill_resource_content(
 
 
 @router.put("/{skill_id}/resources", response_model=SkillResourceInfo)
-async def upsert_skill_resource(
+def upsert_skill_resource(
     skill_id: str,
     request: UpsertSkillResourceRequest,
     session: Session = Depends(get_session),
@@ -1099,7 +1216,7 @@ async def upsert_skill_resource(
 
 
 @router.delete("/{skill_id}/resources")
-async def delete_skill_resource(
+def delete_skill_resource(
     skill_id: str,
     path: str = Query(..., description="Resource path, e.g. references/style.md"),
     session: Session = Depends(get_session),

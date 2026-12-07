@@ -14,6 +14,11 @@ import time
 from collections.abc import AsyncIterator, Callable, Sequence
 from typing import Any
 
+from agent.core.author_facing_text import (
+    memory_overflow_wrap_up_text,
+    tool_arg_progress_text,
+    tool_preparing_text,
+)
 from agent.core.events import WALL_CLOCK_LIMIT, steering_received_event
 from agent.core.message_manager import is_non_zh_language
 from agent.core.output_truncation import OUTPUT_TRUNCATED_HISTORY
@@ -90,33 +95,21 @@ NO_PROGRESS_STOP = NO_PROGRESS_STOP_REASON
 _REPETITION_CHECK_EVERY_CHARS = 256
 OUTPUT_TRUNCATED_STOP_REASON = "output_truncated"
 OUTPUT_CAPPED_KEY = "output_capped"
+NATURAL_TEXT_EOF_KEY = "natural_text_eof"
 
 TOOL_PREPARING_STEP = "tool_preparing"
 TOOL_ARG_PROGRESS_INTERVAL_S = 2.0
 TOOL_ARG_PROGRESS_BYTES = 1_500
 
-# (zh, en) transient tool-preparation progress labels.
-_TOOL_PREPARING_LABELS: dict[str, tuple[str, str]] = {
-    "edit_file": ("正在准备编辑文件…", "Preparing file edits…"),
-    "batch_replace_files": ("正在准备批量替换…", "Preparing batch replace…"),
-    "write_chapter": ("正在准备写入章节…", "Preparing chapter write…"),
-    "create_file": ("正在准备创建文件…", "Preparing new file…"),
-    "read_files": ("正在准备读取文件…", "Preparing file read…"),
-    "search_files": ("正在准备检索文件…", "Preparing file search…"),
-    "query_files": ("正在准备检索文件…", "Preparing file lookup…"),
-    "update_project": ("正在准备更新项目…", "Preparing project update…"),
-    "delete_file": ("正在准备删除文件…", "Preparing file deletion…"),
-    "rename_file": ("正在准备重命名文件…", "Preparing file rename…"),
-    "load_skill": ("正在加载写作技能…", "Loading writing skill…"),
-    "read_skill_resource": ("正在读取技能参考资料…", "Reading skill reference…"),
-}
-_TOOL_ARG_PROGRESS_LABELS: dict[str, tuple[str, str]] = {
-    "edit_file": ("正在生成文件修改内容（约 {chars} 字符）…", "Generating file edits (~{chars} chars)…"),
-    "batch_replace_files": ("正在准备批量替换参数（约 {chars} 字符）…", "Preparing batch replace (~{chars} chars)…"),
-    "write_chapter": ("正在准备写入章节（约 {chars} 字符）…", "Preparing chapter write (~{chars} chars)…"),
-    "create_file": ("正在准备创建文件（约 {chars} 字符）…", "Preparing new file (~{chars} chars)…"),
-    "update_project": ("正在准备更新项目（约 {chars} 字符）…", "Preparing project update (~{chars} chars)…"),
-}
+_TOOL_ARG_PROGRESS_TOOLS: frozenset[str] = frozenset(
+    {
+        "edit_file",
+        "batch_replace_files",
+        "write_chapter",
+        "create_file",
+        "update_project",
+    }
+)
 
 SOFT_LANDING_TURNS = 3
 LANDING_LIMIT_MAX_TURNS = "max_turns"
@@ -187,8 +180,9 @@ class _ToolArgStreamState:
 class _ToolArgProgressTracker:
     """Throttled transient THINKING progress tracker for streamed tool-call arguments."""
 
-    def __init__(self, *, english: bool) -> None:
+    def __init__(self, *, english: bool = False, language: str | None = None) -> None:
         self._english = english
+        self._language: str | bool = language if language else english
         self._streams: dict[str, _ToolArgStreamState] = {}
         self._last_key: str | None = None
 
@@ -206,10 +200,7 @@ class _ToolArgProgressTracker:
             key = event.call_id or f"seq:{len(self._streams)}"
         self._streams[key] = _ToolArgStreamState(tool_name=tool_name, last_emit_at=time.monotonic())
         self._last_key = key
-        pair = _TOOL_PREPARING_LABELS.get(tool_name)
-        msg = pair[1 if self._english else 0] if pair else (
-            "Preparing tool call…" if self._english else "正在准备调用工具…"
-        )
+        msg = tool_preparing_text(self._language, tool_name)
         return StreamEvent(
             type=StreamEventType.THINKING,
             data={"message": msg, "step": TOOL_PREPARING_STEP, "tool_name": tool_name},
@@ -231,7 +222,7 @@ class _ToolArgProgressTracker:
         bytes_since = tracker.total_bytes - tracker.last_emit_bytes
         now = time.monotonic()
         tracks = (
-            tracker.tool_name in _TOOL_ARG_PROGRESS_LABELS
+            tracker.tool_name in _TOOL_ARG_PROGRESS_TOOLS
             or tracker.total_bytes >= TOOL_ARG_PROGRESS_BYTES
         )
         if not (
@@ -245,16 +236,10 @@ class _ToolArgProgressTracker:
 
         tracker.last_emit_bytes = tracker.total_bytes
         tracker.last_emit_at = now
-        pair = _TOOL_ARG_PROGRESS_LABELS.get(tracker.tool_name)
-        template = pair[1 if self._english else 0] if pair else (
-            "Preparing tool arguments (~{chars} chars)…"
-            if self._english
-            else "正在准备工具参数（约 {chars} 字符）…"
-        )
         return StreamEvent(
             type=StreamEventType.THINKING,
             data={
-                "message": template.format(chars=tracker.total_chars),
+                "message": tool_arg_progress_text(self._language, tracker.tool_name, tracker.total_chars),
                 "step": TOOL_PREPARING_STEP,
                 "tool_name": tracker.tool_name,
             },
@@ -300,6 +285,33 @@ def _pending_empty_by_id(request_context: AgentRequestContext | None) -> dict[st
         if fid := str(entry.get("file_id") or entry.get("id") or "").strip():
             out[fid] = str(entry.get("title") or "").strip()
     return out
+
+
+def _has_saved_project_files(
+    read_guard: RepeatReadGuard | None,
+    request_context: AgentRequestContext | None,
+) -> bool:
+    """结构化判断本轮是否已有实际落盘/改动的项目文件（排除仅建空文件、未保存替换与纯 update_project）。"""
+    if read_guard is None and request_context is None:
+        return False
+    pending_by_id = _pending_empty_by_id(request_context)
+    unsaved_replacements = (
+        request_context.unsaved_chapter_replacement_ids() if request_context is not None else set()
+    )
+    saved_bodies = request_context.saved_bodies_this_request() if request_context is not None else {}
+    deleted_ids = set(read_guard.files_deleted) if read_guard is not None else set()
+    if read_guard is not None:
+        for fid in read_guard.files_written:
+            clean_id = str(fid or "").strip()
+            if clean_id and clean_id not in deleted_ids and clean_id not in pending_by_id and clean_id not in unsaved_replacements:
+                return True
+    for fid in saved_bodies:
+        clean_id = str(fid or "").strip()
+        if clean_id and clean_id not in deleted_ids and clean_id not in unsaved_replacements:
+            return True
+    if deleted_ids:
+        return True
+    return bool(read_guard is not None and read_guard.write_succeeded and not pending_by_id)
 
 
 def _landing_write_facts(
@@ -426,43 +438,18 @@ def _soft_stop_wrap_up_text(
     read_guard: RepeatReadGuard | None,
     request_context: AgentRequestContext | None,
     *,
-    english: bool,
+    english: bool = False,
+    language: str | None = None,
     has_prior_chat_text: bool,
 ) -> str:
     """Deterministic factual wrap-up reply when ``update_project`` overflow soft-stops a stubborn run."""
-    if has_prior_chat_text:
-        return (
-            "\n\n(Project memory fields exceeded the length limit and were not updated this round; "
-            "existing project memory remains unchanged.)"
-            if english
-            else "\n\n（项目记忆字段超出字数上限，本次暂未更新项目记忆，原有内容保持不变。）"
-        )
-    saved_titles = _saved_titles_for_soft_stop(read_guard, request_context)
-    if saved_titles:
-        if english:
-            named = ", ".join(f'"{t}"' for t in saved_titles[:10])
-            if len(saved_titles) > 10:
-                named += f" and {len(saved_titles) - 10} more"
-            return (
-                f"Saved {named}. Project memory fields exceeded the length limit and were not updated "
-                "this round, while all saved files remain intact."
-            )
-        named = "、".join(f"《{t}》" for t in saved_titles[:10])
-        if len(saved_titles) > 10:
-            named += f"等 {len(saved_titles)} 份文件"
-        return f"{named}已保存；项目记忆字段超出字数上限，本次暂未更新项目记忆，其余已完成内容不受影响。"
-    if read_guard is not None and read_guard.write_succeeded:
-        return (
-            "Your file changes have been saved. Project memory fields exceeded the length limit and "
-            "were not updated this round; existing project memory remains unchanged."
-            if english
-            else "本轮已完成的文件改动已保存；项目记忆字段超出字数上限，本次暂未更新项目记忆，原有内容保持不变。"
-        )
-    return (
-        "Project memory fields exceeded the length limit and were not updated this round; "
-        "existing project memory remains unchanged. You can trim them in the AI Memory panel and try again."
-        if english
-        else "项目记忆字段超出字数上限，本次暂未更新项目记忆，原有内容保持不变。您可以在项目记忆面板中适当精简后再试。"
+    saved_titles = _saved_titles_for_soft_stop(read_guard, request_context) if not has_prior_chat_text else []
+    lang_arg: str | bool = language if language else english
+    return memory_overflow_wrap_up_text(
+        lang_arg,
+        saved_titles,
+        has_prior_chat_text=has_prior_chat_text,
+        write_succeeded=bool(read_guard is not None and read_guard.write_succeeded),
     )
 
 
@@ -718,12 +705,21 @@ def _emit_terminal_error(
     )
 
 
-async def _preferred_model_name(session_id: str | None = None) -> str:
+async def _preferred_model_name(
+    session_id: str | None = None,
+    *,
+    preferred_provider: str | None = None,
+) -> str:
     """The model this run's first call will try (MESSAGE_START, ledger fallback)."""
     from agent.core import llm_failover, llm_providers
 
     try:
-        return (await llm_failover.aordered_providers(session_id))[0].model
+        ordered = (
+            await llm_failover.aordered_providers(session_id, preferred_provider=preferred_provider)
+            if preferred_provider
+            else await llm_failover.aordered_providers(session_id)
+        )
+        return ordered[0].model
     except Exception:  # noqa: BLE001 - missing key surfaces from the model call itself
         return llm_providers.primary_model_name()
 
@@ -771,7 +767,9 @@ def _resolve_output_cap(
         AGENT_OPENAI_AGENTS_MAX_OUTPUT_TOKENS > 0
         and last_output_tokens >= AGENT_OPENAI_AGENTS_MAX_OUTPUT_TOKENS * OUTPUT_CAP_RATIO
     )
-    return output_at_cap, ("usage_output_tokens_at_cap" if output_at_cap else "completed")
+    if output_at_cap:
+        return True, "usage_output_tokens_at_cap"
+    return False, last_turn_stop_basis or "completed"
 
 
 def _build_exhausted_payload(
@@ -782,6 +780,7 @@ def _build_exhausted_payload(
     run_meter: AgentRunMeter,
     english: bool,
     summarized: bool = True,
+    has_saved_files: bool = True,
 ) -> tuple[str, dict[str, Any], dict[str, Any]]:
     if time_landed:
         log_msg = "Agent run soft-landed near the wall-clock limit"
@@ -801,13 +800,20 @@ def _build_exhausted_payload(
                 if english
                 else "这一轮的时间快用完了，AI 先写下了阶段总结。任务可能还没做完，回复「继续」就能接着做。"
             )
-        else:
+        elif has_saved_files:
             # 只在思考的调用在时限前被截断：模型没有写总结，只说明已写进文件的内容都保存了。
             reason = (
                 "This round ran out of time; everything already written to files is saved. "
                 'The task may not be finished; reply "continue" to pick it up.'
                 if english
                 else "这一轮的时间用完了，已经写进文件的内容都保存了。任务可能还没做完，回复「继续」就能接着做。"
+            )
+        else:
+            reason = (
+                "This round ran out of time and no files were written. "
+                'Reply "continue" or split the request into smaller steps.'
+                if english
+                else "这一轮的时间用完了，本轮尚未写入文件。可以回复「继续」，或拆成小步骤再试。"
             )
     elif budget_landed:
         log_msg = "Agent run soft-landed at the request model-call budget"
@@ -849,6 +855,7 @@ def _build_exhausted_payload(
             "max_iterations": max_iterations,
             "reason": reason,
             "limit": limit,
+            "saved_files": has_saved_files,
         },
     )
 
@@ -876,6 +883,7 @@ async def run_native_streaming_agent(
             project_id=state.get("project_id") or None,
             user_id=state.get("user_id") or None,
             session_id=state.get("session_id"),
+            language=str(state.get("language") or "zh"),
         )
     )
     response_length = thinking_chars = tool_calls_count = 0
@@ -966,7 +974,14 @@ async def run_native_streaming_agent(
         record_steering_delivered(state, len(delivered_steering) + len(initial_steering))
         transcript_items: list[dict[str, Any]] = list(run_input)
 
-        start_model = await _preferred_model_name(req_ctx.session_id)
+        start_model = (
+            await _preferred_model_name(
+                req_ctx.session_id,
+                preferred_provider=req_ctx.preferred_provider,
+            )
+            if req_ctx.preferred_provider
+            else await _preferred_model_name(req_ctx.session_id)
+        )
         yield StreamEvent(
             type=StreamEventType.MESSAGE_START,
             data={"model": start_model, "agent_type": agent_type},
@@ -1001,7 +1016,10 @@ async def run_native_streaming_agent(
             english=english,
         )
         reasoning_loop_guard = ReasoningLoopGuard()
-        tool_arg_tracker = _ToolArgProgressTracker(english=english)
+        tool_arg_tracker = _ToolArgProgressTracker(
+            english=english,
+            language=str(state.get("language") or "") or None,
+        )
 
         mark_attempted = getattr(state.get("run_outcome"), "mark_provider_attempted", None)
 
@@ -1020,6 +1038,7 @@ async def run_native_streaming_agent(
         last_turn_usage: Any = None
         last_turn_output_capped = False
         last_turn_stop_basis = ""
+        natural_no_tool_exit = False
 
         while True:
             # ---------------- Hook 1: Pre-Call ----------------
@@ -1043,6 +1062,7 @@ async def run_native_streaming_agent(
                 max_output_tokens=AGENT_OPENAI_AGENTS_MAX_OUTPUT_TOKENS,
                 reasoning_effort=agent_runtime.AGENT_REASONING_EFFORT,
                 session_id=req_ctx.session_id,
+                preferred_provider=req_ctx.preferred_provider,
             )
             model_timer.start()
 
@@ -1239,6 +1259,7 @@ async def run_native_streaming_agent(
                 if isinstance(item, dict) and item.get("type") == "function_call"
             ]
             if not function_calls:
+                natural_no_tool_exit = True
                 break
 
             batch_outputs: list[str] = []
@@ -1380,6 +1401,7 @@ async def run_native_streaming_agent(
                     read_guard,
                     req_ctx,
                     english=english,
+                    language=str(state.get("language") or "") or None,
                     has_prior_chat_text=response_length > 0 and not saw_file_tag,
                 )
                 response_length += len(wrap_up)
@@ -1478,6 +1500,7 @@ async def run_native_streaming_agent(
             time_landed and run_policy is not None and run_policy.defer_wall_clock_soft_landing
         )
         if turns_exhausted:
+            has_saved_files = _has_saved_project_files(read_guard, req_ctx)
             exhausted_log, limit_fields, exhausted_data = _build_exhausted_payload(
                 time_landed=time_landed,
                 budget_landed=budget_landed,
@@ -1485,6 +1508,7 @@ async def run_native_streaming_agent(
                 run_meter=run_meter,
                 english=english,
                 summarized=not reasoning_deadline_cut,
+                has_saved_files=has_saved_files,
             )
             log_with_context(
                 logger,
@@ -1505,6 +1529,9 @@ async def run_native_streaming_agent(
             if defer_wall_clock:
                 assert run_policy is not None
                 run_policy.deferred_wall_clock_exhausted = exhausted_data
+                run_policy.wall_clock_interrupted = bool(
+                    reasoning_deadline_cut or run_meter.wall_clock_landing_exhausted
+                )
             else:
                 yield StreamEvent(type=StreamEventType.ITERATION_EXHAUSTED, data=exhausted_data)
 
@@ -1513,6 +1540,13 @@ async def run_native_streaming_agent(
             "end_turn" if (not turns_exhausted or defer_wall_clock) else exhausted_stop_reason
         )
         message_end: dict[str, Any] = {"stop_reason": run_stop_reason, "usage": usage}
+        if (
+            natural_no_tool_exit
+            and not turns_exhausted
+            and not output_at_cap
+            and stop_basis == "completed"
+        ):
+            message_end[NATURAL_TEXT_EOF_KEY] = True
         if (not turns_exhausted or time_landed) and output_at_cap:
             message_end[OUTPUT_CAPPED_KEY] = True
             log_with_context(
@@ -1550,6 +1584,21 @@ async def run_native_streaming_agent(
         )
         if not max_turns_exhausted:
             completed_items = list(transcript_items) if transcript_items else list(run_input)
+            if reasoning_deadline_cut and completed_items:
+                last_item = completed_items[-1]
+                if not (
+                    isinstance(last_item, dict)
+                    and last_item.get("role") == "assistant"
+                    and last_item.get("type") in (None, "message")
+                ):
+                    from agent.loop.history import _INTERRUPTED_ROUND_NOTES, _INTERRUPTED_ROUND_NOTES_EN
+
+                    closing_note = (
+                        _INTERRUPTED_ROUND_NOTES_EN[RUN_DEADLINE_STOP_REASON]
+                        if english
+                        else _INTERRUPTED_ROUND_NOTES[RUN_DEADLINE_STOP_REASON]
+                    )
+                    completed_items.append({"role": "assistant", "content": closing_note})
 
     except (asyncio.CancelledError, GeneratorExit):
         timing_outcome = "interrupted"

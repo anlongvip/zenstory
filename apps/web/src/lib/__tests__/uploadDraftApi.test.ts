@@ -69,10 +69,13 @@ describe('fileApi.uploadDraft', () => {
     expect(result.files[0].file_type).toBe('draft')
     expect(result.errors).toHaveLength(0)
     expect(global.fetch).toHaveBeenCalledWith(
-      'http://localhost:8000/api/v1/projects/project-1/files/upload-drafts',
+      'http://localhost:8000/api/v1/projects/project-1/files/upload-drafts?include_content=false',
       expect.objectContaining({
         method: 'POST',
-        headers: { Authorization: 'Bearer test-token' },
+        headers: expect.objectContaining({
+          Authorization: 'Bearer test-token',
+          'Accept-Language': expect.any(String),
+        }),
         body: expect.any(FormData),
       })
     )
@@ -189,7 +192,8 @@ describe('fileApi.uploadDraft', () => {
     await uploadDraft('project-1', mockFile)
 
     const fetchCall = vi.mocked(global.fetch).mock.calls[0]
-    expect(fetchCall![1]?.headers).toBeUndefined()
+    expect(fetchCall![1]?.headers).not.toHaveProperty('Authorization')
+    expect(fetchCall![1]?.headers).toHaveProperty('Accept-Language')
   })
 
   it('returns errors list from partial success response', async () => {
@@ -225,5 +229,22 @@ describe('fileApi.uploadDraft', () => {
     expect(result.total).toBe(1)
     expect(result.errors).toHaveLength(1)
     expect(result.errors[0]).toContain('ERR_FILE_TYPE_INVALID')
+  })
+
+  it('omits include_content=false when includeContent option is true', async () => {
+    const uploadDraft = await getUploadDraft()
+    const mockFile = new File(['content'], 'draft.txt', { type: 'text/plain' })
+
+    vi.mocked(global.fetch).mockResolvedValue({
+      ok: true,
+      json: async () => ({ files: [], total: 0, errors: [] }),
+    } as Response)
+
+    await uploadDraft('project-1', mockFile, undefined, { includeContent: true })
+
+    expect(global.fetch).toHaveBeenCalledWith(
+      'http://localhost:8000/api/v1/projects/project-1/files/upload-drafts',
+      expect.objectContaining({ method: 'POST' }),
+    )
   })
 })

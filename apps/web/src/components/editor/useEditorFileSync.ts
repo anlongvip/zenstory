@@ -34,6 +34,7 @@ import {
   writeEditorDraftSnapshot,
   type EditorDraftSnapshot,
 } from "../../lib/editorDraftRecovery";
+import { editorDocStore } from "../../lib/editorDocStore";
 import {
   trackEditorDraftRecoveryResolved,
   trackEditorDraftRecoveryShown,
@@ -95,7 +96,8 @@ export interface UseEditorFileSyncOptions {
     base: string,
     serverContent: string,
     localContent: string,
-  ) => ConflictReviewOutcome;
+    isStillValid?: () => boolean,
+  ) => ConflictReviewOutcome | null | Promise<ConflictReviewOutcome | null>;
   onProjectChange?: () => void;
 }
 
@@ -218,6 +220,7 @@ export function useEditorFileSync({
       fileId: data.id,
       title: data.title,
       content: data.content || "",
+      revision: data.revision,
       updatedAt: data.updated_at,
     });
   }, []);
@@ -288,9 +291,15 @@ export function useEditorFileSync({
       const serverReadSeq = ++serverSyncSeqRef.current;
 
       try {
+        const existingDoc = editorDocStore.getDoc(selectedItem.id);
+        const needsServerFetchForEvictedBody = Boolean(existingDoc?.bodyEvicted);
+        if (needsServerFetchForEvictedBody) {
+          editorDocStore.markLoading(currentProjectId, selectedItem.id);
+        }
         const preloaded =
           !options?.followServer &&
           !options?.discardUnsaved &&
+          !needsServerFetchForEvictedBody &&
           currentFile?.id !== selectedItem.id
             ? peekPreloadedFile(queryClient, currentUserId, currentProjectId, selectedItem.id)
             : null;
@@ -329,6 +338,9 @@ export function useEditorFileSync({
           return;
         }
         clearFileRemoved(currentProjectId, data.id);
+        editorDocStore.setActiveFileId(data.id);
+        editorDocStore.clearDeleted(currentProjectId, data.id);
+        editorDocStore.ingestServerFile(data, { adoptDraft: true });
         if (!usedPreloaded) {
           updateWorkbenchSwrInitialFile(currentUserId, currentProjectId, data);
         }
@@ -392,6 +404,7 @@ export function useEditorFileSync({
           const resolution = resolveEditorDraftRecovery(snapshot, {
             title: data.title,
             content: serverContent,
+            revision: data.revision,
             updatedAt: data.updated_at,
           });
           if (resolution === "identical") {
@@ -509,6 +522,7 @@ export function useEditorFileSync({
   const adoptServerCopy = useCallback(
     (data: File, nextTitle: string) => {
       currentFileRef.current = data;
+      editorDocStore.ingestServerFile(data, { adoptDraft: true });
       setFile(data);
       setEditTitle(nextTitle);
       setEditContent(data.content || "");
@@ -521,6 +535,7 @@ export function useEditorFileSync({
   const keepLocalOnServerCopy = useCallback(
     (data: File, nextTitle: string) => {
       currentFileRef.current = data;
+      editorDocStore.ingestServerFile(data, { rebaseDraftToken: true });
       setFile(data);
       setEditTitle(nextTitle);
       markServerBaseline(data);
@@ -593,6 +608,9 @@ export function useEditorFileSync({
   }, [unprotectedProjectIds]);
 
   removedFileHandlerRef.current = (fileId) => {
+    if (currentProjectId) {
+      editorDocStore.markDeleted(currentProjectId, fileId);
+    }
     if (!currentProjectId || selectedIdRef.current !== fileId) return;
     const opened = currentFileRef.current;
     const review = currentReviewRef.current;
@@ -620,6 +638,7 @@ export function useEditorFileSync({
         const current = {
           title: editTitleRef.current,
           content: reviewDraft?.content ?? editContentRef.current,
+          baseRevision: reviewDraft ? reviewDraft.baseRevision : opened.revision,
           baseUpdatedAt: reviewDraft ? reviewDraft.baseUpdatedAt : opened.updated_at,
         };
         const retained = !hasCurrentEdits && pendingRecovery ? pendingRecovery : current;
@@ -630,6 +649,7 @@ export function useEditorFileSync({
             ? {
                 title: pendingRecovery.title,
                 content: pendingRecovery.content,
+                baseRevision: pendingRecovery.baseRevision,
                 baseUpdatedAt: pendingRecovery.baseUpdatedAt,
                 capturedAt: pendingRecovery.capturedAt,
               }
@@ -694,7 +714,7 @@ export function useEditorFileSync({
   }, []);
 
   const applyServerCopyToOpenFile = useCallback(
-    (data: File, syncSeq: number, generation: number) => {
+    async (data: File, syncSeq: number, generation: number) => {
       if (!data) return;
       const fileId = data.id;
       const current = currentFileRef.current;
@@ -734,7 +754,38 @@ export function useEditorFileSync({
         return;
       }
 
-      const outcome = openConflictReview(fileId, savedContent, serverContent, localContent);
+      const isStillSyncValid = () =>
+        generation === loadGenerationRef.current &&
+        syncSeq === serverSyncSeqRef.current &&
+        currentFileRef.current?.id === fileId &&
+        selectedIdRef.current === fileId &&
+        activeProjectIdRef.current === data.project_id &&
+        editContentRef.current === localContent &&
+        !isFileRemoved(data.project_id, fileId) &&
+        currentReviewRef.current?.fileId !== fileId;
+
+      const outcomeOrPromise = openConflictReview(
+        fileId,
+        savedContent,
+        serverContent,
+        localContent,
+        isStillSyncValid,
+      );
+      let outcome: ConflictReviewOutcome | null;
+      try {
+        outcome =
+          outcomeOrPromise === null || typeof outcomeOrPromise === "string"
+            ? outcomeOrPromise
+            : await outcomeOrPromise;
+      } catch (rebaseErr) {
+        logger.error("[Editor] Failed to load conflict rebase module:", rebaseErr);
+        if (!isStillSyncValid()) return;
+        toast.error(translateRef.current("editor:aiEditedWhileDirty"));
+        return;
+      }
+      if (!outcome || (typeof outcomeOrPromise !== "string" && !isStillSyncValid())) {
+        return;
+      }
       if (outcome === "server") {
         adoptServerCopy(data, nextTitle);
         return;
@@ -747,9 +798,16 @@ export function useEditorFileSync({
         ...current,
         title: data.title,
         content: serverContent,
+        ...(typeof data.revision === "number" ? { revision: data.revision } : {}),
         updated_at: data.updated_at,
       };
       currentFileRef.current = merged;
+      editorDocStore.recordSaveConflict(fileId, {
+        projectId: data.project_id,
+        currentContent: serverContent,
+        currentRevision: data.revision,
+        currentUpdatedAt: data.updated_at,
+      });
       setFile((prev) => (prev?.id === fileId ? merged : prev));
       setEditTitle(nextTitle);
       updateWorkbenchSwrInitialFile(currentUserId, data.project_id, merged);
@@ -796,7 +854,7 @@ export function useEditorFileSync({
         if (!isStillOpen()) return;
       }
     }
-    applyServerCopyToOpenFile(data, syncSeq, generation);
+    await applyServerCopyToOpenFile(data, syncSeq, generation);
   }, [applyServerCopyToOpenFile]);
   syncOpenFileFromServerRef.current = syncOpenFileFromServer;
 
@@ -817,14 +875,28 @@ export function useEditorFileSync({
       if (!loadedAt || loadedAt.fileId !== current.id || serverSyncSeqRef.current !== loadedAt.seq) {
         return;
       }
+      const incomingRev = detail.file.revision;
+      const currentRev = current.revision;
+      if (
+        typeof incomingRev === "number" &&
+        typeof currentRev === "number" &&
+        incomingRev < currentRev
+      ) {
+        return;
+      }
       const incomingMs = Date.parse(detail.file.updated_at);
       const currentMs = Date.parse(current.updated_at);
-      if (Number.isFinite(incomingMs) && Number.isFinite(currentMs) && incomingMs < currentMs) {
+      if (
+        (typeof incomingRev !== "number" || typeof currentRev !== "number") &&
+        Number.isFinite(incomingMs) &&
+        Number.isFinite(currentMs) &&
+        incomingMs < currentMs
+      ) {
         return;
       }
       const generation = loadGenerationRef.current;
       const syncSeq = ++serverSyncSeqRef.current;
-      applyServerCopyToOpenFile(detail.file, syncSeq, generation);
+      void applyServerCopyToOpenFile(detail.file, syncSeq, generation);
     };
     const onBootstrapFailed = (event: Event) => {
       const detail = (event as CustomEvent<WorkbenchBootstrapFailedDetail>).detail;
@@ -887,15 +959,25 @@ export function useEditorFileSync({
     const targetFileId = submission.fileId;
     const titleChanged = submission.title !== submission.previousTitle;
 
+    if (currentProjectId) {
+      editorDocStore.recordSaveStarted(currentProjectId, targetFileId);
+    }
+
     let updated;
     try {
       updated = await fileApi.update(targetFileId, {
         ...(titleChanged || !isFileTitleTooLong(submission.title) ? { title: submission.title } : {}),
         content: submission.content,
+        ...(typeof submission.baseRevision === "number"
+          ? { base_revision: submission.baseRevision }
+          : {}),
         base_updated_at: submission.baseUpdatedAt,
         ...submission.versionIntent,
       });
     } catch (saveError) {
+      if (currentProjectId) {
+        editorDocStore.recordSaveFailed(currentProjectId, targetFileId);
+      }
       if (isFileRemoved(currentProjectId, targetFileId)) return { outcome: "failed" };
       if (
         saveError instanceof ApiError &&
@@ -934,12 +1016,15 @@ export function useEditorFileSync({
           submission.versionIntent?.skip_version
             ? "auto_save"
             : "manual";
-        trackEditorSaveConflict409({
-          surface: saveSurface,
-          isMobile: openContextRef.current.isMobile,
-          reason: "stale_write",
-        });
+        const emitConflict409Telemetry = () => {
+          trackEditorSaveConflict409({
+            surface: saveSurface,
+            isMobile: openContextRef.current.isMobile,
+            reason: "stale_write",
+          });
+        };
         const currentContent = saveError.details.current_content;
+        const currentRevision = saveError.details.current_revision;
         const currentUpdatedAt = saveError.details.current_updated_at;
         const localContent = submission.content;
         const openedFile = currentFileRef.current;
@@ -960,12 +1045,19 @@ export function useEditorFileSync({
           const nextFile = (prev: File) => ({
             ...prev,
             content: currentContent,
+            ...(typeof currentRevision === "number" ? { revision: currentRevision } : {}),
             updated_at:
               typeof currentUpdatedAt === "string" ? currentUpdatedAt : prev.updated_at,
           });
           if (openedFile?.id === targetFileId) {
             const refreshedServerCopy = nextFile(openedFile);
             currentFileRef.current = refreshedServerCopy;
+            editorDocStore.recordSaveConflict(targetFileId, {
+              projectId: refreshedServerCopy.project_id,
+              currentContent,
+              currentRevision: typeof currentRevision === "number" ? currentRevision : undefined,
+              currentUpdatedAt: typeof currentUpdatedAt === "string" ? currentUpdatedAt : undefined,
+            });
             consumePreloadedFile(
               queryClient,
               currentUserId,
@@ -980,10 +1072,49 @@ export function useEditorFileSync({
           }
           setFile((prev) => (prev?.id === targetFileId ? nextFile(prev) : prev));
           if (currentContent !== localContent) {
-            const outcome =
+            const generationAt409 = loadGenerationRef.current;
+            const syncSeqAt409 = serverSyncSeqRef.current;
+            const projectIdAt409 = activeProjectIdRef.current;
+            const editContentAt409 = editContentRef.current;
+            const isStillValidAt409 = () =>
+              Boolean(openedFile) &&
+              projectIdAt409 !== null &&
+              generationAt409 === loadGenerationRef.current &&
+              syncSeqAt409 === serverSyncSeqRef.current &&
+              activeProjectIdRef.current === projectIdAt409 &&
+              currentFileRef.current?.id === targetFileId &&
+              selectedIdRef.current === targetFileId &&
+              editContentRef.current === editContentAt409 &&
+              !isFileRemoved(projectIdAt409, targetFileId);
+
+            const outcomeOrPromise =
               isStillOpen && openedFile
-                ? openConflictReview(targetFileId, baseContent, currentContent, localContent)
+                ? openConflictReview(
+                    targetFileId,
+                    baseContent,
+                    currentContent,
+                    localContent,
+                    isStillValidAt409,
+                  )
                 : null;
+            let outcome: ConflictReviewOutcome | null;
+            try {
+              outcome =
+                outcomeOrPromise === null || typeof outcomeOrPromise === "string"
+                  ? outcomeOrPromise
+                  : await outcomeOrPromise;
+            } catch (rebaseErr) {
+              logger.error("[Editor] Failed to load conflict rebase module:", rebaseErr);
+              emitConflict409Telemetry();
+              if (isStillValidAt409()) {
+                toast.error(t("editor:saveStaleWriteConflict"));
+              }
+              return { outcome: "conflict" };
+            }
+            emitConflict409Telemetry();
+            if (outcomeOrPromise !== null && (!outcome || !isStillValidAt409())) {
+              return { outcome: "conflict" };
+            }
             if (outcome === "server" && openedFile) {
               adoptServerCopy(nextFile(openedFile), editTitleRef.current);
               return { outcome: "conflict" };
@@ -1003,6 +1134,7 @@ export function useEditorFileSync({
             return { outcome: "conflict" };
           }
         }
+        emitConflict409Telemetry();
         toast.error(t("editor:saveStaleWrite"));
         return { outcome: "conflict" };
       }
@@ -1029,6 +1161,7 @@ export function useEditorFileSync({
             ...currentTargetFile,
             title: submission.title,
             content: submission.content,
+            ...(typeof updated?.revision === "number" ? { revision: updated.revision } : {}),
             updated_at: updated?.updated_at ?? currentTargetFile.updated_at,
           }
         : updated && typeof updated.id === "string"
@@ -1038,6 +1171,9 @@ export function useEditorFileSync({
               content: submission.content,
             }
           : null;
+    if (savedSnapshot) {
+      editorDocStore.recordSaveSuccess(savedSnapshot);
+    }
     if (currentTargetFile?.id === targetFileId && savedSnapshot) {
       serverSyncSeqRef.current += 1;
       currentFileRef.current = savedSnapshot;
@@ -1059,6 +1195,7 @@ export function useEditorFileSync({
         ...prev,
         title: submission.title,
         content: submission.content,
+        ...(typeof updated?.revision === "number" ? { revision: updated.revision } : {}),
         updated_at: updated?.updated_at ?? prev.updated_at,
       };
     });
@@ -1106,7 +1243,7 @@ export function useEditorFileSync({
       }
     }
     notifyEditorContentSaved(updated?.project_id ?? currentFileRef.current?.project_id ?? "");
-    return { outcome: "saved", updatedAt: updated.updated_at };
+    return { outcome: "saved", updatedAt: updated.updated_at, revision: updated?.revision };
   };
 
   const applyRecoveredDraft = useCallback(() => {

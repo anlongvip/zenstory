@@ -9,6 +9,7 @@ from api import files as files_api
 from api.files import MoveFileRequest, ReorderFilesRequest
 from config.datetime_utils import normalize_datetime_to_utc
 from models import File, Project, User
+from tests._factories import make_file
 
 FROZEN_NOW = datetime(2026, 10, 6, 12, 0, 0, 123456, tzinfo=UTC)
 
@@ -21,10 +22,14 @@ def owned_tree(db_session):
         hashed_password="unused",
         email_verified=True,
     )
+    db_session.add(user)
+    db_session.flush()
     project = Project(name="Tree writer timestamps", owner_id=user.id)
+    db_session.add(project)
+    db_session.flush()
     source = File(project_id=project.id, title="Source", file_type="folder")
     target = File(project_id=project.id, title="Target", file_type="folder")
-    db_session.add_all([user, project, source, target])
+    db_session.add_all([source, target])
     db_session.commit()
     return user, project, source, target
 
@@ -35,16 +40,7 @@ def test_move_strictly_advances_normalized_token_without_changing_body(
 ):
     user, project, source, target = owned_tree
     previous = FROZEN_NOW + persisted_offset
-    file = File(
-        project_id=project.id,
-        title="Movable",
-        file_type="draft",
-        content="Original body",
-        parent_id=source.id,
-        updated_at=previous,
-    )
-    db_session.add(file)
-    db_session.commit()
+    file = make_file(db_session, project.id, title="Movable", file_type="draft", content="Original body", parent_id=source.id, updated_at=previous)
     monkeypatch.setattr(files_api, "utcnow", lambda: FROZEN_NOW)
 
     files_api.move_file(
@@ -127,14 +123,18 @@ def screenplay_tree(db_session):
         hashed_password="unused",
         email_verified=True,
     )
+    db_session.add(user)
+    db_session.flush()
     project = Project(name="Screenplay writer timestamps", owner_id=user.id, project_type="screenplay")
+    db_session.add(project)
+    db_session.flush()
     folder = File(
         id=f"{project.id}-script-folder",
         project_id=project.id,
         title="剧本",
         file_type="folder",
     )
-    db_session.add_all([user, project, folder])
+    db_session.add(folder)
     db_session.commit()
     return user, project, folder
 
@@ -161,17 +161,7 @@ def test_screenplay_reuse_mutation_advances_token_without_changing_body(
 
     user, project, folder = screenplay_tree
     previous = FROZEN_NOW + persisted_offset
-    episode = File(
-        project_id=project.id,
-        title=title,
-        file_type=existing_type,
-        content="Existing screenplay body",
-        parent_id=folder.id,
-        order=existing_order,
-        updated_at=previous,
-    )
-    db_session.add(episode)
-    db_session.commit()
+    episode = make_file(db_session, project.id, title=title, file_type=existing_type, content="Existing screenplay body", parent_id=folder.id, order=existing_order, updated_at=previous)
     monkeypatch.setattr(crud_module, "utcnow", lambda: FROZEN_NOW)
 
     result = FileCRUD(db_session, user_id=user.id).create_file(
@@ -194,17 +184,7 @@ def test_screenplay_reuse_mutation_advances_token_without_changing_body(
 
 def test_unchanged_screenplay_reuse_reports_no_mutation_and_preserves_token(db_session, screenplay_tree, monkeypatch):
     user, project, folder = screenplay_tree
-    episode = File(
-        project_id=project.id,
-        title="第6集：不变",
-        file_type="script",
-        content="Existing screenplay body",
-        parent_id=folder.id,
-        order=6,
-        updated_at=FROZEN_NOW,
-    )
-    db_session.add(episode)
-    db_session.commit()
+    episode = make_file(db_session, project.id, title="第6集：不变", file_type="script", content="Existing screenplay body", parent_id=folder.id, order=6, updated_at=FROZEN_NOW)
 
     result = FileCRUD(db_session, user_id=user.id).create_file(
         project_id=project.id,

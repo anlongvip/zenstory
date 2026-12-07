@@ -5,7 +5,17 @@ from sqlmodel import Field, SQLModel
 
 from config.datetime_utils import utcnow
 
-SUPPORTED_UI_LANGUAGES = ("zh", "en")
+SUPPORTED_UI_LANGUAGES = (
+    "zh",
+    "zh-TW",
+    "en",
+    "id",
+    "pt",
+    "es",
+    "ja",
+    "ko",
+    "vi",
+)
 
 
 class UserPreference(SQLModel, table=True):

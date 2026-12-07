@@ -36,6 +36,7 @@ PROJECT_FILES_CLOSE = "</project_files>"
 PROJECT_FILES_UNCHANGED_MARKER = '<project_files unchanged="true"/>'
 AUTHOR_EDITS_UNCHANGED_MARKER = '<author_edits unchanged="true"/>'
 PROJECT_FILES_MANIFEST_MAX_FILES = 150
+SSE_CONTEXT_PREVIEW_MAX_CHARS = 500
 # 仅对达到一定长度的全文文件做温缓存跨轮去重，避免替几十字短条目标注占位符反而增加冗余。
 _WARM_DEDUP_FILE_MIN_CHARS = 500
 _WARM_DEDUP_MAX_TRACKED_FILES = 20
@@ -53,6 +54,12 @@ _MANIFEST_TYPE_ORDER: dict[str, int] = {
     "draft": 5,
     "script": 6,
 }
+# 各项目类型对应的标准非正文资料目录（短篇默认无 lore 目录），用于在 <project_files> 中确定性提示空资料目录。
+_STANDARD_REFERENCE_TYPES_BY_PROJECT_TYPE: dict[str, tuple[str, ...]] = {
+    "novel": ("outline", "character", "lore"),
+    "short": ("outline", "character"),
+    "screenplay": ("outline", "character", "lore"),
+}
 
 _PREAMBLE = (
     "这一段由系统在本轮开始时附上（不是作者写的）：作者这一轮附带的文件、素材和引用，以及项目信息。"
@@ -67,6 +74,52 @@ _PREAMBLE_EN = (
 
 def _sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def is_auto_focus_only_context_item(item: dict[str, Any]) -> bool:
+    """Match frontend ``isAutoFocusOnlyContextItem`` (messageHelpers.ts) exactly.
+
+    Auto-injected open editor tab items (not explicitly attached, library material,
+    or quoted) are hidden by the frontend context card, so omit them from SSE.
+    """
+    meta = item.get("metadata")
+    if not isinstance(meta, dict) or meta.get("is_focus") is not True:
+        return False
+    if (
+        meta.get("attached") is True
+        or meta.get("library_material") is True
+        or meta.get("relation") == "attached"
+    ):
+        return False
+    return not (item.get("type") == "quote" or meta.get("is_quote") is True)
+
+
+def project_sse_context_items(
+    items: list[dict[str, Any]],
+    *,
+    max_preview_chars: int = SSE_CONTEXT_PREVIEW_MAX_CHARS,
+) -> list[dict[str, Any]]:
+    """Project turn context items for SSE ``event: context`` only.
+
+    Leaves ``LoopTurnContext.items``, prompt assembly, and ``read_snapshots`` intact:
+    - omits auto-focus-only items (discarded by the frontend);
+    - caps each remaining item's ``content`` to ``max_preview_chars`` chars (+ ``…`` when truncated).
+    """
+    if not items:
+        return []
+    limit = max(0, int(max_preview_chars))
+    projected: list[dict[str, Any]] = []
+    for item in items:
+        if not isinstance(item, dict) or is_auto_focus_only_context_item(item):
+            continue
+        content = item.get("content")
+        if isinstance(content, str) and len(content) > limit:
+            slim_item = dict(item)
+            slim_item["content"] = content[:limit] + "…"
+            projected.append(slim_item)
+        else:
+            projected.append(dict(item))
+    return projected
 
 
 @dataclass
@@ -346,7 +399,7 @@ def _project_files_block(
     放在每轮动态 `<turn_context>` 内（静态系统提示与已缓存历史之后），保持前缀缓存 100% 稳定，
     同时消除模型首步为找文件 ID 空跑 `query_files(list)` 的额外往返。
     """
-    from models import File
+    from models import File, Project
     from models.file_model import cached_word_count
     from utils.title_sequence import build_sequence_sort_key
 
@@ -367,6 +420,7 @@ def _project_files_block(
                 File.is_deleted.is_(False),
             )
         ).all()
+        project = session.get(Project, project_id)
     except Exception as exc:  # noqa: BLE001 - 增益信息，失败不影响本轮
         with contextlib.suppress(Exception):
             session.rollback()
@@ -379,8 +433,22 @@ def _project_files_block(
         )
         return ""
 
+    project_type = str(getattr(project, "project_type", None) or "novel").strip().lower()
+    expected_ref_types = _STANDARD_REFERENCE_TYPES_BY_PROJECT_TYPE.get(
+        project_type, ("outline", "character", "lore")
+    )
+    present_types = {str(file_type or "document") for _, _, file_type, _, _, _ in rows}
+    empty_ref_types = [t for t in expected_ref_types if t not in present_types]
+
     if not rows:
-        return ""
+        if project is None or getattr(project, "is_deleted", False):
+            return ""
+        empty_summary = (
+            f"(No files yet; empty reference folders: {' / '.join(empty_ref_types)})"
+            if force_en
+            else f"（当前尚无文件；空资料目录：{' / '.join(empty_ref_types)}）"
+        )
+        return "\n".join([PROJECT_FILES_OPEN, empty_summary, PROJECT_FILES_CLOSE])
 
     entries: list[tuple[tuple[int, str, int, int, str, str], str]] = []
     for file_id, title, file_type, file_order, raw_metadata, created_at in rows:
@@ -425,6 +493,13 @@ def _project_files_block(
             else f"... (+{remaining} more；其余文件可用 search_files 查阅)"
         )
         lines.append(footer)
+    if empty_ref_types:
+        empty_note = (
+            f"Empty reference folders: {' / '.join(empty_ref_types)}"
+            if force_en
+            else f"空资料目录：{' / '.join(empty_ref_types)}"
+        )
+        lines.append(empty_note)
     lines.append(PROJECT_FILES_CLOSE)
     return "\n".join(lines)
 

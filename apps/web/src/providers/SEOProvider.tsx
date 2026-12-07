@@ -1,10 +1,11 @@
-import React, { createContext, useCallback, useContext, useState, useEffect } from 'react';
+import React, { createContext, useCallback, useContext, useMemo, useState, useEffect } from 'react';
 import { useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { pageSEOConfig, defaultSEOConfig } from '../lib/seo-config';
 import type { SEOConfig } from '../types/seo';
 import { BRAND_MARK, BRAND_NAME } from '../config/brand';
 import { getPublicCanonicalUrl, isAppPath } from '../lib/site-domain';
+import { resolveSupportedLocale } from '../lib/localeNamespaces';
 
 interface SEOContextType {
   seoConfig: SEOConfig;
@@ -16,9 +17,22 @@ const SEOContext = createContext<SEOContextType | undefined>(undefined);
 /** Language of the HTML the server sent, read before Helmet rewrites `<html lang>`. */
 const STATIC_SHELL_LANG = document.documentElement.lang.toLowerCase();
 
+type SEOLangKey = 'zh' | 'zh-TW' | 'en';
+
+function resolveSeoLangKey(language: string): SEOLangKey {
+  const resolved = resolveSupportedLocale(language);
+  if (resolved === 'zh-TW') return 'zh-TW';
+  if (resolved === 'zh') return 'zh';
+  return 'en';
+}
+
 /** Whether the server-rendered title and tags are in the reader's language (unknown counts as yes). */
-function staticShellMatches(langKey: 'zh' | 'en'): boolean {
-  return !STATIC_SHELL_LANG || STATIC_SHELL_LANG.startsWith(langKey);
+function staticShellMatches(langKey: SEOLangKey): boolean {
+  if (!STATIC_SHELL_LANG) return true;
+  const shellLocale = resolveSupportedLocale(STATIC_SHELL_LANG);
+  if (langKey === 'zh-TW') return shellLocale === 'zh-TW';
+  if (langKey === 'zh') return shellLocale === 'zh';
+  return STATIC_SHELL_LANG.startsWith('en');
 }
 
 function readStaticSchema(): SEOConfig['schema'] | undefined {
@@ -59,7 +73,7 @@ function getRouteConfig(
   language: string,
   projectRouteText?: { title: string; description: string },
 ): SEOConfig {
-  const langKey = language.startsWith('zh') ? 'zh' : 'en';
+  const langKey = resolveSeoLangKey(language);
   let config = pageSEOConfig[pathname]?.[langKey];
 
   if (!config && pathname.startsWith('/docs/')) {
@@ -146,8 +160,13 @@ export function SEOProvider({ children }: { children: React.ReactNode }) {
       if (!heading) return;
       const description = document.querySelector<HTMLElement>('article p')?.textContent?.trim();
       const canonical = getPublicCanonicalUrl(window.location.href);
-      const docsName = i18n.language.startsWith('zh') ? '文档' : 'Docs';
-      const title = `${heading} · ${BRAND_NAME} ${docsName}`;
+      const seoLang = resolveSeoLangKey(i18n.language);
+      const docsName = seoLang === 'zh-TW'
+        ? `${BRAND_NAME} 說明文件`
+        : seoLang === 'zh'
+          ? `${BRAND_NAME} 文档`
+          : `${BRAND_NAME} Docs`;
+      const title = `${heading} · ${docsName}`;
       const resolvedDescription = description?.slice(0, 180);
 
       setSeoConfig((previous) => ({
@@ -189,8 +208,13 @@ export function SEOProvider({ children }: { children: React.ReactNode }) {
     setSeoConfig(prev => ({ ...prev, ...updates }));
   }, []);
 
+  const contextValue = useMemo(
+    () => ({ seoConfig, updateSEO }),
+    [seoConfig, updateSEO],
+  );
+
   return (
-    <SEOContext.Provider value={{ seoConfig, updateSEO }}>
+    <SEOContext.Provider value={contextValue}>
       {children}
     </SEOContext.Provider>
   );

@@ -27,18 +27,15 @@ Beijing calendar boundaries, matching ``admin_growth_service.py``.
 
 from __future__ import annotations
 
-import math
 from collections import Counter
-from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import and_, case, exists, literal, literal_column, or_, text, union
+from sqlalchemy import and_, case, exists, literal, literal_column, or_, text, union, union_all
 from sqlalchemy.exc import DataError
 from sqlmodel import Session, col, func, select
 
 from config.datetime_utils import (
-    BEIJING_TIMEZONE,
     beijing_day_bounds,
     normalize_datetime_to_utc,
     utcnow,
@@ -67,6 +64,36 @@ from models.llm_usage import (
     has_usage_tokens,
 )
 from services.infra.admin_analytics_cache import admin_read_statement_timeout
+from services.usage.admin_metrics_common import (
+    WindowPeriod as UxPeriod,
+)
+from services.usage.admin_metrics_common import (
+    beijing_day_iso as _beijing_day_iso,
+)
+from services.usage.admin_metrics_common import (
+    beijing_window_days,
+)
+from services.usage.admin_metrics_common import (
+    delta_float as _delta_float,
+)
+from services.usage.admin_metrics_common import (
+    delta_int as _delta_int,
+)
+from services.usage.admin_metrics_common import (
+    is_postgres as _is_postgres,
+)
+from services.usage.admin_metrics_common import (
+    period_key_for_ts as _period_key_for_ts,
+)
+from services.usage.admin_metrics_common import (
+    rate as _rate,
+)
+from services.usage.admin_metrics_common import (
+    two_period_condition as _two_period_condition,
+)
+from services.usage.admin_metrics_common import (
+    window_periods as _periods,
+)
 from services.usage.pricing import beijing_day_bucket_case
 
 UX_HEALTH_DAYS = (7, 14, 30)
@@ -115,73 +142,8 @@ _TTFV_EVENTS = (
 )
 
 
-@dataclass(frozen=True)
-class UxPeriod:
-    start: datetime
-    end: datetime
-
-    @property
-    def naive_bounds(self) -> tuple[datetime, datetime]:
-        return self.start.replace(tzinfo=None), self.end.replace(tzinfo=None)
-
-
-def _is_postgres(session: Session) -> bool:
-    bind = session.get_bind() if hasattr(session, "get_bind") else None
-    return getattr(getattr(bind, "dialect", None), "name", "") == "postgresql"
-
-
 def _is_postgres_session(session: Session) -> bool:
     return _is_postgres(session)
-
-
-def _periods(days: int, now: datetime) -> tuple[UxPeriod, UxPeriod]:
-    current_start = beijing_day_bounds(now - timedelta(days=days - 1))[0]
-    current = UxPeriod(current_start, normalize_datetime_to_utc(now))
-    previous = UxPeriod(
-        current.start - timedelta(days=days),
-        current.end - timedelta(days=days),
-    )
-    return current, previous
-
-
-def _two_period_condition(
-    column: Any,
-    curr_start: datetime,
-    curr_end: datetime,
-    prev_start: datetime,
-    prev_end: datetime,
-) -> Any:
-    return or_(
-        and_(column >= prev_start, column < prev_end),
-        and_(column >= curr_start, column < curr_end),
-    )
-
-
-def _period_key_for_ts(
-    ts: datetime,
-    curr_start: datetime,
-    curr_end: datetime,
-    prev_start: datetime,
-    prev_end: datetime,
-) -> str | None:
-    naive = ts.replace(tzinfo=None) if ts.tzinfo is not None else ts
-    if curr_start <= naive < curr_end:
-        return "current"
-    if prev_start <= naive < prev_end:
-        return "previous"
-    return None
-
-
-def _rate(numerator: int, denominator: int) -> float | None:
-    return round(numerator / denominator, 4) if denominator > 0 else None
-
-
-def _percentile(values: list[int], fraction: float) -> int | None:
-    if not values:
-        return None
-    ordered = sorted(values)
-    rank = max(1, math.ceil(fraction * len(ordered)))
-    return ordered[rank - 1]
 
 
 def _median_float(values: list[float]) -> float | None:
@@ -191,18 +153,6 @@ def _median_float(values: list[float]) -> float | None:
     mid = len(ordered) // 2
     median = ordered[mid] if len(ordered) % 2 == 1 else (ordered[mid - 1] + ordered[mid]) / 2.0
     return round(median, 1)
-
-
-def _delta_float(current: float | None, previous: float | None) -> float | None:
-    if current is None or previous is None:
-        return None
-    return round(current - previous, 4)
-
-
-def _delta_int(current: int | None, previous: int | None) -> int | None:
-    if current is None or previous is None:
-        return None
-    return current - previous
 
 
 _parse_json_dict = parse_json_dict
@@ -217,10 +167,6 @@ def _parse_iso_utc(raw: Any) -> datetime | None:
     except ValueError:
         return None
     return normalize_datetime_to_utc(parsed)
-
-
-def _beijing_day_iso(ts: datetime) -> str:
-    return normalize_datetime_to_utc(ts).astimezone(BEIJING_TIMEZONE).date().isoformat()
 
 
 _classify_round = classify_round
@@ -248,12 +194,7 @@ def _extract_feedback(metadata: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _build_daily_skeleton(period: UxPeriod, *, days: int) -> tuple[list[date], dict[str, dict[str, Any]]]:
-    first_day = normalize_datetime_to_utc(period.start).astimezone(BEIJING_TIMEZONE).date()
-    day_list = [
-        first_day + timedelta(days=offset)
-        for offset in range(days)
-        if period.start + timedelta(days=offset) < period.end
-    ]
+    day_list = beijing_window_days(period, days)
     buckets: dict[str, dict[str, Any]] = {
         day.isoformat(): {
             "date": day,
@@ -300,135 +241,80 @@ def _query_llm_metrics(
     prev_start, prev_end = previous.naive_bounds
     results = {"current": _empty_llm_stats(), "previous": _empty_llm_stats()}
 
-    if _is_postgres(session):
-        period_rows = session.execute(
-            text(
-                """
-                SELECT
-                    CASE
-                        WHEN l.occurred_at >= :curr_start AND l.occurred_at < :curr_end THEN 'current'
-                        ELSE 'previous'
-                    END AS period_key,
-                    COALESCE(SUM(l.cache_hit_tokens), 0) AS cache_hit_tokens,
-                    COALESCE(SUM(l.cache_miss_tokens), 0) AS cache_miss_tokens,
-                    COUNT(l.ttft_ms) FILTER (WHERE l.outcome = :success AND l.ttft_ms IS NOT NULL) AS ttft_samples,
-                    COUNT(*) FILTER (WHERE l.outcome = :success AND l.ttft_ms >= :slow_ms) AS ttft_slow_tail_count,
-                    percentile_disc(0.5) WITHIN GROUP (ORDER BY l.ttft_ms)
-                        FILTER (WHERE l.outcome = :success AND l.ttft_ms IS NOT NULL) AS ttft_p50_ms,
-                    percentile_disc(0.95) WITHIN GROUP (ORDER BY l.ttft_ms)
-                        FILTER (WHERE l.outcome = :success AND l.ttft_ms IS NOT NULL) AS ttft_p95_ms,
-                    COUNT(l.duration_ms) FILTER (WHERE l.outcome = :success AND l.duration_ms IS NOT NULL) AS duration_samples,
-                    COUNT(*) FILTER (WHERE l.outcome = :success AND l.duration_ms >= :slow_ms) AS duration_slow_tail_count
-                FROM llm_usage_event l
-                JOIN "user" u ON u.id = l.user_id
-                WHERE u.is_superuser IS FALSE
-                  AND l.is_backfilled IS FALSE
-                  AND (
-                      (l.occurred_at >= :prev_start AND l.occurred_at < :prev_end)
-                      OR (l.occurred_at >= :curr_start AND l.occurred_at < :curr_end)
-                  )
-                GROUP BY 1
-                """
-            ),
-            {
-                "curr_start": curr_start,
-                "curr_end": curr_end,
-                "prev_start": prev_start,
-                "prev_end": prev_end,
-                "success": CALL_OUTCOME_SUCCESS,
-                "slow_ms": SLOW_TAIL_THRESHOLD_MS,
-            },
-        ).all()
-        for row in period_rows:
-            results[row.period_key] = {
-                "ttft_p50_ms": int(row.ttft_p50_ms) if row.ttft_p50_ms is not None else None,
-                "ttft_p95_ms": int(row.ttft_p95_ms) if row.ttft_p95_ms is not None else None,
-                "ttft_samples": int(row.ttft_samples or 0),
-                "ttft_slow_tail_count": int(row.ttft_slow_tail_count or 0),
-                "duration_samples": int(row.duration_samples or 0),
-                "duration_slow_tail_count": int(row.duration_slow_tail_count or 0),
-                "cache_hit_tokens": int(row.cache_hit_tokens or 0),
-                "cache_miss_tokens": int(row.cache_miss_tokens or 0),
-            }
-
-        if day_list:
-            day_expr = beijing_day_bucket_case(LLMUsageEvent.occurred_at, day_list, end_utc=current.end)
-            daily_ttft_rows = session.exec(
-                select(
-                    day_expr.label("day"),
-                    func.percentile_disc(0.95)
-                    .within_group(LLMUsageEvent.ttft_ms)
-                    .label("ttft_p95_ms"),
-                )
-                .join(User, User.id == LLMUsageEvent.user_id)
-                .where(
-                    User.is_superuser.is_(False),
-                    LLMUsageEvent.is_backfilled.is_(False),
-                    LLMUsageEvent.outcome == CALL_OUTCOME_SUCCESS,
-                    LLMUsageEvent.ttft_ms.is_not(None),
-                    LLMUsageEvent.occurred_at >= curr_start,
-                    LLMUsageEvent.occurred_at < curr_end,
-                )
-                .group_by(day_expr)
-            ).all()
-            for day_key, p95 in daily_ttft_rows:
-                bucket = daily_buckets.get(day_key)
-                if bucket is not None and p95 is not None:
-                    bucket["ttft_p95_ms"] = int(p95)
-        return results
-
-    usage_rows = session.exec(
-        select(
-            LLMUsageEvent.occurred_at,
-            LLMUsageEvent.outcome,
-            LLMUsageEvent.ttft_ms,
-            LLMUsageEvent.duration_ms,
-            LLMUsageEvent.cache_hit_tokens,
-            LLMUsageEvent.cache_miss_tokens,
-        )
-        .join(User, User.id == LLMUsageEvent.user_id)
-        .where(
-            User.is_superuser.is_(False),
-            LLMUsageEvent.is_backfilled.is_(False),
-            _two_period_condition(LLMUsageEvent.occurred_at, curr_start, curr_end, prev_start, prev_end),
+    period_rows = session.execute(
+        text(
+            """
+            SELECT
+                CASE
+                    WHEN l.occurred_at >= :curr_start AND l.occurred_at < :curr_end THEN 'current'
+                    ELSE 'previous'
+                END AS period_key,
+                COALESCE(SUM(l.cache_hit_tokens), 0) AS cache_hit_tokens,
+                COALESCE(SUM(l.cache_miss_tokens), 0) AS cache_miss_tokens,
+                COUNT(l.ttft_ms) FILTER (WHERE l.outcome = :success AND l.ttft_ms IS NOT NULL) AS ttft_samples,
+                COUNT(*) FILTER (WHERE l.outcome = :success AND l.ttft_ms >= :slow_ms) AS ttft_slow_tail_count,
+                percentile_disc(0.5) WITHIN GROUP (ORDER BY l.ttft_ms)
+                    FILTER (WHERE l.outcome = :success AND l.ttft_ms IS NOT NULL) AS ttft_p50_ms,
+                percentile_disc(0.95) WITHIN GROUP (ORDER BY l.ttft_ms)
+                    FILTER (WHERE l.outcome = :success AND l.ttft_ms IS NOT NULL) AS ttft_p95_ms,
+                COUNT(l.duration_ms) FILTER (WHERE l.outcome = :success AND l.duration_ms IS NOT NULL) AS duration_samples,
+                COUNT(*) FILTER (WHERE l.outcome = :success AND l.duration_ms >= :slow_ms) AS duration_slow_tail_count
+            FROM llm_usage_event l
+            JOIN "user" u ON u.id = l.user_id
+            WHERE u.is_superuser IS FALSE
+              AND l.is_backfilled IS FALSE
+              AND (
+                  (l.occurred_at >= :prev_start AND l.occurred_at < :prev_end)
+                  OR (l.occurred_at >= :curr_start AND l.occurred_at < :curr_end)
+              )
+            GROUP BY 1
+            """
         ),
-        execution_options={"yield_per": _STREAM_SCALAR_BATCH_SIZE},
-    )
+        {
+            "curr_start": curr_start,
+            "curr_end": curr_end,
+            "prev_start": prev_start,
+            "prev_end": prev_end,
+            "success": CALL_OUTCOME_SUCCESS,
+            "slow_ms": SLOW_TAIL_THRESHOLD_MS,
+        },
+    ).all()
+    for row in period_rows:
+        results[row.period_key] = {
+            "ttft_p50_ms": int(row.ttft_p50_ms) if row.ttft_p50_ms is not None else None,
+            "ttft_p95_ms": int(row.ttft_p95_ms) if row.ttft_p95_ms is not None else None,
+            "ttft_samples": int(row.ttft_samples or 0),
+            "ttft_slow_tail_count": int(row.ttft_slow_tail_count or 0),
+            "duration_samples": int(row.duration_samples or 0),
+            "duration_slow_tail_count": int(row.duration_slow_tail_count or 0),
+            "cache_hit_tokens": int(row.cache_hit_tokens or 0),
+            "cache_miss_tokens": int(row.cache_miss_tokens or 0),
+        }
 
-    ttft_lists: dict[str, list[int]] = {"current": [], "previous": []}
-    try:
-        for occurred_at, outcome, ttft_ms, duration_ms, hit_tokens, miss_tokens in usage_rows:
-            period_key = _period_key_for_ts(occurred_at, curr_start, curr_end, prev_start, prev_end)
-            if period_key is None:
-                continue
-            target = results[period_key]
-            target["cache_hit_tokens"] += int(hit_tokens or 0)
-            target["cache_miss_tokens"] += int(miss_tokens or 0)
-            if outcome == CALL_OUTCOME_SUCCESS:
-                if ttft_ms is not None:
-                    ttft_int = int(ttft_ms)
-                    ttft_lists[period_key].append(ttft_int)
-                    if ttft_int >= SLOW_TAIL_THRESHOLD_MS:
-                        target["ttft_slow_tail_count"] += 1
-                    if period_key == "current":
-                        bucket = daily_buckets.get(_beijing_day_iso(occurred_at))
-                        if bucket is not None:
-                            bucket["ttft_values"].append(ttft_int)
-                if duration_ms is not None:
-                    target["duration_samples"] += 1
-                    if int(duration_ms) >= SLOW_TAIL_THRESHOLD_MS:
-                        target["duration_slow_tail_count"] += 1
-    finally:
-        usage_rows.close()
-
-    for key in ("current", "previous"):
-        values = ttft_lists[key]
-        results[key]["ttft_samples"] = len(values)
-        results[key]["ttft_p50_ms"] = _percentile(values, 0.5)
-        results[key]["ttft_p95_ms"] = _percentile(values, 0.95)
-    for bucket in daily_buckets.values():
-        if bucket["ttft_values"]:
-            bucket["ttft_p95_ms"] = _percentile(bucket["ttft_values"], 0.95)
+    if day_list:
+        day_expr = beijing_day_bucket_case(LLMUsageEvent.occurred_at, day_list, end_utc=current.end)
+        daily_ttft_rows = session.exec(
+            select(
+                day_expr.label("day"),
+                func.percentile_disc(0.95)
+                .within_group(LLMUsageEvent.ttft_ms)
+                .label("ttft_p95_ms"),
+            )
+            .join(User, User.id == LLMUsageEvent.user_id)
+            .where(
+                User.is_superuser.is_(False),
+                LLMUsageEvent.is_backfilled.is_(False),
+                LLMUsageEvent.outcome == CALL_OUTCOME_SUCCESS,
+                LLMUsageEvent.ttft_ms.is_not(None),
+                LLMUsageEvent.occurred_at >= curr_start,
+                LLMUsageEvent.occurred_at < curr_end,
+            )
+            .group_by(day_expr)
+        ).all()
+        for day_key, p95 in daily_ttft_rows:
+            bucket = daily_buckets.get(day_key)
+            if bucket is not None and p95 is not None:
+                bucket["ttft_p95_ms"] = int(p95)
     return results
 
 
@@ -448,190 +334,6 @@ def _empty_round_stats() -> dict[str, Any]:
         "feedback_down": 0,
         "dislike_presets": Counter(),
     }
-
-
-def _query_tool_card_metrics_postgres_for_ids(
-    session: Session,
-    current: UxPeriod,
-    message_ids: list[str],
-    round_stats: dict[str, dict[str, Any]],
-    daily_buckets: dict[str, dict[str, Any]],
-) -> bool:
-    """Aggregate AI edit undo & delete restore cards in PostgreSQL for un-backfilled IDs."""
-    curr_start, curr_end = current.naive_bounds
-    try:
-        with session.begin_nested():
-            rows = session.execute(
-                text(
-                    r"""
-                    WITH candidate_msgs AS (
-                        SELECT
-                            CASE
-                                WHEN cm.created_at >= :curr_start AND cm.created_at < :curr_end THEN 'current'
-                                ELSE 'previous'
-                            END AS period_key,
-                            to_char((cm.created_at AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD') AS bj_day,
-                            cm.tool_calls::json AS calls
-                        FROM chat_message cm
-                        WHERE cm.id = ANY(:ids)
-                          AND cm.tool_calls IS NOT NULL
-                          AND left(ltrim(cm.tool_calls, E' \t\r\n'), 1) = '['
-                          AND (
-                              strpos(cm.tool_calls, '"edit_file"') > 0
-                              OR strpos(cm.tool_calls, '"write_chapter"') > 0
-                              OR strpos(cm.tool_calls, '"batch_replace_files"') > 0
-                              OR strpos(cm.tool_calls, '"delete_file"') > 0
-                          )
-                    ),
-                    expanded AS (
-                        SELECT
-                            c.period_key,
-                            c.bj_day,
-                            elem,
-                            CASE
-                                WHEN json_typeof(elem->'result') = 'object'
-                                     AND json_typeof(elem->'result'->'data') = 'object'
-                                THEN elem->'result'->'data'
-                                ELSE elem->'result'
-                            END AS data
-                        FROM candidate_msgs c
-                        CROSS JOIN LATERAL json_array_elements(c.calls) AS elem
-                        WHERE json_typeof(c.calls) = 'array'
-                          AND json_typeof(elem) = 'object'
-                          AND lower(btrim(COALESCE(elem->>'status', ''))) NOT IN ('error', 'failed', 'pending')
-                          AND (
-                              (elem->'error') IS NULL
-                              OR json_typeof(elem->'error') = 'null'
-                              OR (json_typeof(elem->'error') = 'boolean' AND (elem->>'error') = 'false')
-                              OR (json_typeof(elem->'error') = 'string' AND (elem->>'error') = '')
-                              OR (json_typeof(elem->'error') = 'number' AND (elem->>'error')::numeric = 0)
-                              OR (json_typeof(elem->'error') = 'array' AND json_array_length(elem->'error') = 0)
-                              OR (json_typeof(elem->'error') = 'object' AND (elem->'error')::text = '{}')
-                          )
-                    )
-                    SELECT
-                        period_key,
-                        CASE WHEN period_key = 'current' THEN bj_day ELSE NULL END AS bj_day,
-                        COALESCE(SUM(ec.edit_cards), 0) AS edit_cards,
-                        COALESCE(SUM(ec.edit_undone), 0) AS edit_undone,
-                        COUNT(*) FILTER (
-                            WHERE json_typeof(elem->'name') = 'string'
-                              AND (elem->>'name') = 'delete_file'
-                              AND (
-                                  (json_typeof(elem->'result') = 'boolean' AND (elem->>'result') = 'true')
-                                  OR (
-                                      json_typeof(data) = 'object'
-                                      AND (data->'error') IS NULL
-                                      AND (
-                                          (json_typeof(data->'mutation_applied') = 'boolean' AND (data->>'mutation_applied') = 'true')
-                                          OR (json_typeof(data->'restored') = 'boolean' AND (data->>'restored') = 'true')
-                                          OR ((data->'deleted_at') IS NOT NULL AND json_typeof(data->'deleted_at') <> 'null')
-                                      )
-                                  )
-                              )
-                        ) AS delete_cards,
-                        COUNT(*) FILTER (
-                            WHERE json_typeof(elem->'name') = 'string'
-                              AND (elem->>'name') = 'delete_file'
-                              AND json_typeof(data) = 'object'
-                              AND (data->'error') IS NULL
-                              AND json_typeof(data->'restored') = 'boolean'
-                              AND (data->>'restored') = 'true'
-                        ) AS delete_restored
-                    FROM expanded
-                    CROSS JOIN LATERAL (
-                        SELECT
-                            CASE
-                                WHEN json_typeof(elem->'name') = 'string'
-                                     AND (elem->>'name') IN ('edit_file', 'write_chapter')
-                                     AND json_typeof(data) = 'object'
-                                     AND json_typeof(data->'undo') = 'object'
-                                THEN 1
-                                WHEN json_typeof(elem->'name') = 'string'
-                                     AND (elem->>'name') = 'batch_replace_files'
-                                     AND json_typeof(data) = 'object'
-                                     AND NOT COALESCE(
-                                         json_typeof(data->'dry_run') = 'boolean' AND (data->>'dry_run') = 'true',
-                                         FALSE
-                                     )
-                                     AND (
-                                         CASE
-                                             WHEN json_typeof(data->'modified_files') = 'number'
-                                             THEN (data->>'modified_files')::numeric <> 0
-                                             ELSE TRUE
-                                         END
-                                     )
-                                     AND json_typeof(data->'files') = 'array'
-                                THEN (
-                                    SELECT COUNT(*)::int
-                                    FROM json_array_elements(data->'files') AS f
-                                    WHERE json_typeof(f) = 'object'
-                                      AND json_typeof(f->'undo') = 'object'
-                                )
-                                ELSE 0
-                            END AS edit_cards,
-                            CASE
-                                WHEN json_typeof(elem->'name') = 'string'
-                                     AND (elem->>'name') IN ('edit_file', 'write_chapter')
-                                     AND json_typeof(data) = 'object'
-                                     AND json_typeof(data->'undo') = 'object'
-                                     AND json_typeof(data->'undo'->'undone') = 'boolean'
-                                     AND (data->'undo'->>'undone') = 'true'
-                                THEN 1
-                                WHEN json_typeof(elem->'name') = 'string'
-                                     AND (elem->>'name') = 'batch_replace_files'
-                                     AND json_typeof(data) = 'object'
-                                     AND NOT COALESCE(
-                                         json_typeof(data->'dry_run') = 'boolean' AND (data->>'dry_run') = 'true',
-                                         FALSE
-                                     )
-                                     AND (
-                                         CASE
-                                             WHEN json_typeof(data->'modified_files') = 'number'
-                                             THEN (data->>'modified_files')::numeric <> 0
-                                             ELSE TRUE
-                                         END
-                                     )
-                                     AND json_typeof(data->'files') = 'array'
-                                THEN (
-                                    SELECT COUNT(*)::int
-                                    FROM json_array_elements(data->'files') AS f
-                                    WHERE json_typeof(f) = 'object'
-                                      AND json_typeof(f->'undo') = 'object'
-                                      AND json_typeof(f->'undo'->'undone') = 'boolean'
-                                      AND (f->'undo'->>'undone') = 'true'
-                                )
-                                ELSE 0
-                            END AS edit_undone
-                    ) ec
-                    GROUP BY 1, 2
-                    """
-                ),
-                {
-                    "curr_start": curr_start,
-                    "curr_end": curr_end,
-                    "ids": message_ids,
-                },
-            ).all()
-    except DataError:
-        return False
-
-    for period_key, bj_day, edit_cards, edit_undone, delete_cards, delete_restored in rows:
-        target = round_stats[period_key]
-        m_edit = int(edit_cards or 0)
-        m_undone = int(edit_undone or 0)
-        m_del = int(delete_cards or 0)
-        m_restored = int(delete_restored or 0)
-        target["ai_edit_cards"] += m_edit
-        target["ai_edit_undone"] += m_undone
-        target["ai_delete_cards"] += m_del
-        target["ai_delete_restored"] += m_restored
-        if period_key == "current" and bj_day:
-            bucket = daily_buckets.get(bj_day)
-            if bucket is not None:
-                bucket["edit_cards"] += m_edit
-                bucket["edit_undone"] += m_undone
-    return True
 
 
 def _merge_missing_round_and_tool_metrics(
@@ -704,20 +406,19 @@ def _merge_missing_round_and_tool_metrics(
     for offset in range(0, len(missing_ids), _MISSING_ID_CHUNK_SIZE):
         id_chunk = missing_ids[offset : offset + _MISSING_ID_CHUNK_SIZE]
 
-        # Metadata scan (never touches tool_calls).
+        # Metadata scan (never touches tool_calls); falls back on malformed JSONB cast.
         meta_result: tuple[dict[str, dict[str, Any]], dict[str, list[int]]] | None = None
-        if _is_postgres_session(session):
-            pg_meta_stmt = select(
-                ChatMessage.created_at,
-                literal_column(_PG_PROJECTED_METADATA_SQL).label("projected_metadata"),
-            ).where(col(ChatMessage.id).in_(id_chunk))
-            try:
-                with session.begin_nested():
-                    meta_result = _run_metadata_scan(
-                        pg_meta_stmt, yield_per=_STREAM_PG_PROJECTED_BATCH_SIZE
-                    )
-            except DataError:
-                meta_result = None
+        pg_meta_stmt = select(
+            ChatMessage.created_at,
+            literal_column(_PG_PROJECTED_METADATA_SQL).label("projected_metadata"),
+        ).where(col(ChatMessage.id).in_(id_chunk))
+        try:
+            with session.begin_nested():
+                meta_result = _run_metadata_scan(
+                    pg_meta_stmt, yield_per=_STREAM_PG_PROJECTED_BATCH_SIZE
+                )
+        except DataError:
+            meta_result = None
 
         if meta_result is None:
             portable_meta_stmt = select(
@@ -748,11 +449,6 @@ def _merge_missing_round_and_tool_metrics(
             bucket["feedback_up"] += delta[3]
 
         # Tool cards scan (strictly decoupled from message_metadata).
-        if _is_postgres(session) and _query_tool_card_metrics_postgres_for_ids(
-            session, current, id_chunk, stats, daily_buckets
-        ):
-            continue
-
         tool_rows = session.exec(
             select(
                 ChatMessage.created_at,
@@ -974,23 +670,29 @@ def _query_round_and_tool_metrics(
             if feedback_vote == "down" and feedback_preset:
                 target["dislike_presets"][feedback_preset] += count_int
 
-    # Query 2c: Lightweight anti-join check for any un-backfilled legacy assistant rows
-    # (touches zero TOAST columns; returns 0 rows once backfilled).
+    # Query 2c: Lightweight anti-join check for any un-backfilled legacy assistant rows.
+    # Filter ChatMessage + NOT EXISTS(chat_message_ux_summary) first in a CTE so when
+    # all rows are backfilled (0 rows), ChatSession/User are never joined and PG can
+    # satisfy the scan directly from ix_chat_message_role_created_cov (zero heap hits).
+    unbackfilled_msgs = (
+        select(ChatMessage.id.label("id"), ChatMessage.session_id.label("session_id"))
+        .where(
+            ChatMessage.role == "assistant",
+            _two_period_condition(
+                ChatMessage.created_at, curr_start, curr_end, prev_start, prev_end
+            ),
+            ~exists(
+                select(literal(1)).where(ChatMessageUxSummary.message_id == ChatMessage.id)
+            ),
+        )
+        .cte("unbackfilled_ux_messages")
+    )
     missing_ids = list(
         session.exec(
-            select(ChatMessage.id)
-            .join(ChatSession, ChatSession.id == ChatMessage.session_id)
+            select(unbackfilled_msgs.c.id)
+            .join(ChatSession, ChatSession.id == unbackfilled_msgs.c.session_id)
             .join(User, User.id == ChatSession.user_id)
-            .where(
-                User.is_superuser.is_(False),
-                ChatMessage.role == "assistant",
-                _two_period_condition(
-                    ChatMessage.created_at, curr_start, curr_end, prev_start, prev_end
-                ),
-                ~exists(
-                    select(literal(1)).where(ChatMessageUxSummary.message_id == ChatMessage.id)
-                ),
-            )
+            .where(User.is_superuser.is_(False))
         ).all()
     )
     if missing_ids:
@@ -1101,6 +803,93 @@ def _query_w1_retention(session: Session, period: UxPeriod) -> tuple[int, int]:
     return int(row.eligible_count or 0), int(row.returning_count or 0)
 
 
+def _query_w1_retention_pair(
+    session: Session,
+    current: UxPeriod,
+    previous: UxPeriod,
+) -> tuple[tuple[int, int], tuple[int, int]]:
+    """Compute current & previous W1 retention in ONE pass (1 scan each of llm_usage_event & file_version)."""
+    _, curr_end = current.naive_bounds
+    curr_recent_start = beijing_day_bounds(current.end - timedelta(days=6))[0].replace(tzinfo=None)
+    curr_prior_start = curr_recent_start - timedelta(days=7)
+
+    _, prev_end = previous.naive_bounds
+    prev_recent_start = beijing_day_bounds(previous.end - timedelta(days=6))[0].replace(tzinfo=None)
+    prev_prior_start = prev_recent_start - timedelta(days=7)
+
+    def _time_scope(ts_col: Any) -> Any:
+        if prev_end >= curr_prior_start:
+            return and_(ts_col >= prev_prior_start, ts_col < curr_end)
+        return or_(
+            and_(ts_col >= prev_prior_start, ts_col < prev_end),
+            and_(ts_col >= curr_prior_start, ts_col < curr_end),
+        )
+
+    def _window_flags(ts_col: Any) -> tuple[Any, Any, Any, Any]:
+        return (
+            func.max(case((and_(ts_col >= curr_prior_start, ts_col < curr_recent_start), 1), else_=0)).label("cp"),
+            func.max(case((and_(ts_col >= curr_recent_start, ts_col < curr_end), 1), else_=0)).label("cr"),
+            func.max(case((and_(ts_col >= prev_prior_start, ts_col < prev_recent_start), 1), else_=0)).label("pp"),
+            func.max(case((and_(ts_col >= prev_recent_start, ts_col < prev_end), 1), else_=0)).label("pr"),
+        )
+
+    ai_q = (
+        select(LLMUsageEvent.user_id.label("uid"), *_window_flags(LLMUsageEvent.occurred_at))
+        .join(User, User.id == LLMUsageEvent.user_id)
+        .where(
+            User.is_superuser.is_(False),
+            LLMUsageEvent.source != LLM_USAGE_SOURCE_SUGGEST,
+            LLMUsageEvent.is_backfilled.is_(False),
+            has_usage_tokens(LLMUsageEvent),
+            _time_scope(LLMUsageEvent.occurred_at),
+        )
+        .group_by(LLMUsageEvent.user_id)
+    )
+    file_q = (
+        select(Project.owner_id.label("uid"), *_window_flags(FileVersion.created_at))
+        .join(File, File.project_id == Project.id)
+        .join(FileVersion, FileVersion.file_id == File.id)
+        .join(User, User.id == Project.owner_id)
+        .where(
+            User.is_superuser.is_(False),
+            Project.owner_id.is_not(None),
+            Project.is_deleted.is_(False),
+            File.is_deleted.is_(False),
+            col(File.file_type).in_(CONTENT_FILE_TYPES),
+            _time_scope(FileVersion.created_at),
+        )
+        .group_by(Project.owner_id)
+    )
+    combined = union_all(ai_q, file_q).cte("w1_combined_writers")
+    per_user = (
+        select(
+            combined.c.uid.label("uid"),
+            func.max(combined.c.cp).label("cp"),
+            func.max(combined.c.cr).label("cr"),
+            func.max(combined.c.pp).label("pp"),
+            func.max(combined.c.pr).label("pr"),
+        )
+        .group_by(combined.c.uid)
+        .cte("w1_per_user")
+    )
+    row = session.exec(
+        select(
+            func.coalesce(func.sum(per_user.c.cp), 0).label("curr_eligible"),
+            func.coalesce(
+                func.sum(case((and_(per_user.c.cp == 1, per_user.c.cr == 1), 1), else_=0)), 0
+            ).label("curr_returning"),
+            func.coalesce(func.sum(per_user.c.pp), 0).label("prev_eligible"),
+            func.coalesce(
+                func.sum(case((and_(per_user.c.pp == 1, per_user.c.pr == 1), 1), else_=0)), 0
+            ).label("prev_returning"),
+        )
+    ).one()
+    return (
+        (int(row.curr_eligible or 0), int(row.curr_returning or 0)),
+        (int(row.prev_eligible or 0), int(row.prev_returning or 0)),
+    )
+
+
 def _query_output_metrics(session: Session, period: UxPeriod) -> tuple[int, int]:
     """Compute (chapters_written, net_words_written) in one SQL CTE query."""
     start, end = period.naive_bounds
@@ -1169,6 +958,103 @@ def _query_output_metrics(session: Session, period: UxPeriod) -> tuple[int, int]
     return int(row.chapters or 0), int(row.net_words or 0)
 
 
+def _query_output_metrics_pair(
+    session: Session,
+    current: UxPeriod,
+    previous: UxPeriod,
+) -> tuple[tuple[int, int], tuple[int, int]]:
+    """Compute current & previous (chapters_written, net_words_written) in ONE SQL CTE query."""
+    curr_start, curr_end = current.naive_bounds
+    prev_start, prev_end = previous.naive_bounds
+
+    period_expr = case(
+        (and_(FileVersion.created_at >= curr_start, FileVersion.created_at < curr_end), literal("current")),
+        else_=literal("previous"),
+    )
+    in_window = (
+        select(
+            period_expr.label("period_key"),
+            FileVersion.file_id.label("file_id"),
+            func.max(FileVersion.version_number).label("latest_ver"),
+            func.max(func.coalesce(FileVersion.word_count, 0)).label("max_words"),
+        )
+        .join(File, File.id == FileVersion.file_id)
+        .join(Project, Project.id == File.project_id)
+        .join(User, User.id == Project.owner_id)
+        .where(
+            User.is_superuser.is_(False),
+            Project.owner_id.is_not(None),
+            Project.is_deleted.is_(False),
+            File.is_deleted.is_(False),
+            col(File.file_type).in_(CONTENT_FILE_TYPES),
+            _two_period_condition(FileVersion.created_at, curr_start, curr_end, prev_start, prev_end),
+        )
+        .group_by(period_expr, FileVersion.file_id)
+        .cte("in_window_files_pair")
+    )
+
+    window_start_expr = case(
+        (in_window.c.period_key == "current", literal(curr_start)),
+        else_=literal(prev_start),
+    )
+    prior_ver = (
+        select(
+            in_window.c.period_key.label("period_key"),
+            FileVersion.file_id.label("file_id"),
+            func.max(FileVersion.version_number).label("baseline_ver"),
+        )
+        .join(in_window, in_window.c.file_id == FileVersion.file_id)
+        .where(FileVersion.created_at < window_start_expr)
+        .group_by(in_window.c.period_key, FileVersion.file_id)
+        .cte("prior_file_versions_pair")
+    )
+
+    latest_fv = FileVersion.__table__.alias("latest_fv")
+    base_fv = FileVersion.__table__.alias("base_fv")
+
+    rows = session.exec(
+        select(
+            in_window.c.period_key.label("period_key"),
+            func.coalesce(func.sum(case((in_window.c.max_words > 0, 1), else_=0)), 0).label("chapters"),
+            func.coalesce(
+                func.sum(
+                    func.coalesce(latest_fv.c.word_count, 0) - func.coalesce(base_fv.c.word_count, 0)
+                ),
+                0,
+            ).label("net_words"),
+        )
+        .select_from(in_window)
+        .join(
+            latest_fv,
+            and_(
+                latest_fv.c.file_id == in_window.c.file_id,
+                latest_fv.c.version_number == in_window.c.latest_ver,
+            ),
+        )
+        .outerjoin(
+            prior_ver,
+            and_(
+                prior_ver.c.period_key == in_window.c.period_key,
+                prior_ver.c.file_id == in_window.c.file_id,
+            ),
+        )
+        .outerjoin(
+            base_fv,
+            and_(
+                base_fv.c.file_id == prior_ver.c.file_id,
+                base_fv.c.version_number == prior_ver.c.baseline_ver,
+            ),
+        )
+        .group_by(in_window.c.period_key)
+    ).all()
+
+    out = {"current": (0, 0), "previous": (0, 0)}
+    for row in rows:
+        if row.period_key in out:
+            out[row.period_key] = (int(row.chapters or 0), int(row.net_words or 0))
+    return out["current"], out["previous"]
+
+
 def _query_device_split(
     session: Session,
     current: UxPeriod,
@@ -1179,79 +1065,45 @@ def _query_device_split(
     prev_start, prev_end = previous.naive_bounds
     result = {"current": (0, 0), "previous": (0, 0)}
 
-    if _is_postgres(session):
-        rows = session.execute(
-            text(
-                """
-                WITH latest_device AS (
-                    SELECT DISTINCT ON (period_key, ae.user_id)
-                        CASE
-                            WHEN ae.created_at >= :curr_start AND ae.created_at < :curr_end THEN 'current'
-                            ELSE 'previous'
-                        END AS period_key,
-                        ae.user_id,
-                        (ae.event_metadata::jsonb ->> 'is_mobile')::boolean AS is_mobile
-                    FROM activation_event ae
-                    JOIN "user" u ON u.id = ae.user_id
-                    WHERE u.is_superuser IS FALSE
-                      AND (
-                          (ae.created_at >= :prev_start AND ae.created_at < :prev_end)
-                          OR (ae.created_at >= :curr_start AND ae.created_at < :curr_end)
-                      )
-                      AND ae.event_metadata IS NOT NULL
-                      AND jsonb_typeof(ae.event_metadata::jsonb -> 'is_mobile') = 'boolean'
-                    ORDER BY period_key, ae.user_id, ae.created_at DESC, ae.id DESC
-                )
-                SELECT
-                    period_key,
-                    COUNT(*) FILTER (WHERE is_mobile IS TRUE) AS mobile_users,
-                    COUNT(*) FILTER (WHERE is_mobile IS FALSE) AS desktop_users
-                FROM latest_device
-                GROUP BY period_key
-                """
-            ),
-            {
-                "curr_start": curr_start,
-                "curr_end": curr_end,
-                "prev_start": prev_start,
-                "prev_end": prev_end,
-            },
-        ).all()
-        for row in rows:
-            result[row.period_key] = (int(row.mobile_users or 0), int(row.desktop_users or 0))
-        return result
-
-    device_rows = session.exec(
-        select(
-            ActivationEvent.created_at,
-            ActivationEvent.user_id,
-            ActivationEvent.event_metadata,
-        )
-        .join(User, User.id == ActivationEvent.user_id)
-        .where(
-            User.is_superuser.is_(False),
-            _two_period_condition(ActivationEvent.created_at, curr_start, curr_end, prev_start, prev_end),
-        )
-        .order_by(col(ActivationEvent.created_at).asc(), col(ActivationEvent.id).asc()),
-        execution_options={"yield_per": _STREAM_SCALAR_BATCH_SIZE},
-    )
-
-    by_period: dict[str, dict[str, bool]] = {"current": {}, "previous": {}}
-    try:
-        for created_at, user_id, event_metadata in device_rows:
-            period_key = _period_key_for_ts(created_at, curr_start, curr_end, prev_start, prev_end)
-            if period_key is None:
-                continue
-            if isinstance(event_metadata, dict) and isinstance(event_metadata.get("is_mobile"), bool):
-                by_period[period_key][user_id] = event_metadata["is_mobile"]
-    finally:
-        device_rows.close()
-
-    for key in ("current", "previous"):
-        mapping = by_period[key]
-        mobile = sum(1 for is_mobile in mapping.values() if is_mobile)
-        desktop = len(mapping) - mobile
-        result[key] = (mobile, desktop)
+    rows = session.execute(
+        text(
+            """
+            WITH latest_device AS (
+                SELECT DISTINCT ON (period_key, ae.user_id)
+                    CASE
+                        WHEN ae.created_at >= :curr_start AND ae.created_at < :curr_end THEN 'current'
+                        ELSE 'previous'
+                    END AS period_key,
+                    ae.user_id,
+                    (ae.event_metadata ->> 'is_mobile')::boolean AS is_mobile
+                FROM activation_event ae
+                JOIN "user" u ON u.id = ae.user_id
+                WHERE u.is_superuser IS FALSE
+                  AND (
+                      (ae.created_at >= :prev_start AND ae.created_at < :prev_end)
+                      OR (ae.created_at >= :curr_start AND ae.created_at < :curr_end)
+                  )
+                  AND ae.event_metadata IS NOT NULL
+                  AND json_typeof(ae.event_metadata -> 'is_mobile') = 'boolean'
+                ORDER BY period_key, ae.user_id, ae.created_at DESC, ae.id DESC
+            )
+            SELECT
+                period_key,
+                COUNT(*) FILTER (WHERE is_mobile IS TRUE) AS mobile_users,
+                COUNT(*) FILTER (WHERE is_mobile IS FALSE) AS desktop_users
+            FROM latest_device
+            GROUP BY period_key
+            """
+        ),
+        {
+            "curr_start": curr_start,
+            "curr_end": curr_end,
+            "prev_start": prev_start,
+            "prev_end": prev_end,
+        },
+    ).all()
+    for row in rows:
+        result[row.period_key] = (int(row.mobile_users or 0), int(row.desktop_users or 0))
     return result
 
 
@@ -1340,51 +1192,28 @@ def _assemble_period_metrics(
     }
 
 
+_DELTA_INT_KEYS = ("ttft_p50_ms", "ttft_p95_ms", "chapters_written", "net_words_written")
+_DELTA_FLOAT_KEYS = (
+    "ttft_slow_tail_rate",
+    "duration_slow_tail_rate",
+    "prompt_cache_hit_rate",
+    "healthy_round_rate",
+    "user_stopped_rate",
+    "client_disconnected_rate",
+    "abnormal_stop_rate",
+    "ai_edit_undo_rate",
+    "ai_delete_restore_rate",
+    "thumbs_up_rate",
+    "ttfv_p50_minutes",
+    "w1_retention_rate",
+    "mobile_share",
+)
+
+
 def _compute_delta(current: dict[str, Any], previous: dict[str, Any]) -> dict[str, Any]:
     return {
-        "ttft_p50_ms": _delta_int(current["ttft_p50_ms"], previous["ttft_p50_ms"]),
-        "ttft_p95_ms": _delta_int(current["ttft_p95_ms"], previous["ttft_p95_ms"]),
-        "ttft_slow_tail_rate": _delta_float(
-            current["ttft_slow_tail_rate"], previous["ttft_slow_tail_rate"]
-        ),
-        "duration_slow_tail_rate": _delta_float(
-            current["duration_slow_tail_rate"], previous["duration_slow_tail_rate"]
-        ),
-        "prompt_cache_hit_rate": _delta_float(
-            current["prompt_cache_hit_rate"], previous["prompt_cache_hit_rate"]
-        ),
-        "healthy_round_rate": _delta_float(
-            current["healthy_round_rate"], previous["healthy_round_rate"]
-        ),
-        "user_stopped_rate": _delta_float(
-            current["user_stopped_rate"], previous["user_stopped_rate"]
-        ),
-        "client_disconnected_rate": _delta_float(
-            current["client_disconnected_rate"], previous["client_disconnected_rate"]
-        ),
-        "abnormal_stop_rate": _delta_float(
-            current["abnormal_stop_rate"], previous["abnormal_stop_rate"]
-        ),
-        "ai_edit_undo_rate": _delta_float(
-            current["ai_edit_undo_rate"], previous["ai_edit_undo_rate"]
-        ),
-        "ai_delete_restore_rate": _delta_float(
-            current["ai_delete_restore_rate"], previous["ai_delete_restore_rate"]
-        ),
-        "thumbs_up_rate": _delta_float(current["thumbs_up_rate"], previous["thumbs_up_rate"]),
-        "ttfv_p50_minutes": _delta_float(
-            current["ttfv_p50_minutes"], previous["ttfv_p50_minutes"]
-        ),
-        "w1_retention_rate": _delta_float(
-            current["w1_retention_rate"], previous["w1_retention_rate"]
-        ),
-        "chapters_written": _delta_int(
-            current["chapters_written"], previous["chapters_written"]
-        ),
-        "net_words_written": _delta_int(
-            current["net_words_written"], previous["net_words_written"]
-        ),
-        "mobile_share": _delta_float(current["mobile_share"], previous["mobile_share"]),
+        **{k: _delta_int(current[k], previous[k]) for k in _DELTA_INT_KEYS},
+        **{k: _delta_float(current[k], previous[k]) for k in _DELTA_FLOAT_KEYS},
     }
 
 
@@ -1424,10 +1253,12 @@ def get_ux_health_dashboard(
             session, current, previous, day_list, daily_buckets
         )
         ttfv_by_period = _query_ttfv_minutes(session, current, previous)
-        curr_w1_eligible, curr_w1_returning = _query_w1_retention(session, current)
-        prev_w1_eligible, prev_w1_returning = _query_w1_retention(session, previous)
-        curr_chapters, curr_net_words = _query_output_metrics(session, current)
-        prev_chapters, prev_net_words = _query_output_metrics(session, previous)
+        (curr_w1_eligible, curr_w1_returning), (prev_w1_eligible, prev_w1_returning) = (
+            _query_w1_retention_pair(session, current, previous)
+        )
+        (curr_chapters, curr_net_words), (prev_chapters, prev_net_words) = (
+            _query_output_metrics_pair(session, current, previous)
+        )
         device_by_period = _query_device_split(session, current, previous)
 
     current_metrics = _assemble_period_metrics(
@@ -1570,65 +1401,146 @@ def list_chat_feedback_votes(
     if has_chat_message_archive_table(session.connection()):
         models_to_scan.append(ChatMessageArchive)
 
+    def _scan_model_votes(
+        model: type[ChatMessage] | type[ChatMessageArchive],
+        filters: tuple[Any, ...],
+    ) -> tuple[int, int, Counter[str], list[dict[str, Any]], set[str]]:
+        scanned: tuple[int, int, Counter[str], list[dict[str, Any]], set[str]] | None = None
+        pg_stmt = (
+            select(
+                model.id,
+                model.created_at,
+                literal_column(_pg_projected_feedback_sql(model.__tablename__)).label(
+                    "projected_feedback"
+                ),
+                User.id,
+                User.username,
+            )
+            .join(ChatSession, ChatSession.id == model.session_id)
+            .join(User, User.id == ChatSession.user_id)
+            .where(*filters)
+        )
+        try:
+            with session.begin_nested():
+                scanned = _scan_votes(pg_stmt, yield_per=_STREAM_PG_PROJECTED_BATCH_SIZE)
+        except DataError:
+            scanned = None
+        if scanned is None:
+            portable_stmt = (
+                select(
+                    model.id,
+                    model.created_at,
+                    model.message_metadata,
+                    User.id,
+                    User.username,
+                )
+                .join(ChatSession, ChatSession.id == model.session_id)
+                .join(User, User.id == ChatSession.user_id)
+                .where(*filters)
+            )
+            scanned = _scan_votes(portable_stmt, yield_per=_STREAM_CHAT_BATCH_SIZE)
+        return scanned
+
+    def _window_feedback_filters(
+        model: type[ChatMessage] | type[ChatMessageArchive],
+    ) -> tuple[Any, ...]:
+        feedback_match = func.strpos(model.message_metadata, '"feedback"') > 0
+        return (
+            User.is_superuser.is_(False),
+            model.role == "assistant",
+            model.created_at >= start,
+            model.created_at < end,
+            model.message_metadata.is_not(None),
+            feedback_match,
+        )
+
     with admin_read_statement_timeout(session):
-        for model in models_to_scan:
-            feedback_match = (
-                func.strpos(model.message_metadata, '"feedback"') > 0
-                if _is_postgres(session)
-                else col(model.message_metadata).contains('"feedback"')
-            )
-            base_filters = (
-                User.is_superuser.is_(False),
-                model.role == "assistant",
-                model.created_at >= start,
-                model.created_at < end,
-                model.message_metadata.is_not(None),
-                feedback_match,
-            )
-
-            scanned: tuple[int, int, Counter[str], list[dict[str, Any]], set[str]] | None = None
-            if _is_postgres_session(session):
-                pg_stmt = (
+        # Fast path: drive counts and voted message_ids from narrow chat_message_ux_summary
+        # (zero TOAST scans of unvoted assistant messages), then hydrate ONLY the voted IDs
+        # matching the filter plus any un-backfilled legacy rows.
+        has_summary_table = has_chat_message_ux_summary_table(session.connection())
+        summary_vote_rows = (
+            list(
+                session.exec(
                     select(
-                        model.id,
-                        model.created_at,
-                        literal_column(_pg_projected_feedback_sql(model.__tablename__)).label(
-                            "projected_feedback"
-                        ),
-                        User.id,
-                        User.username,
+                        ChatMessageUxSummary.message_id,
+                        ChatMessageUxSummary.feedback_vote,
+                        ChatMessageUxSummary.feedback_preset,
                     )
-                    .join(ChatSession, ChatSession.id == model.session_id)
+                    .join(ChatSession, ChatSession.id == ChatMessageUxSummary.session_id)
                     .join(User, User.id == ChatSession.user_id)
-                    .where(*base_filters)
-                )
-                try:
-                    with session.begin_nested():
-                        scanned = _scan_votes(pg_stmt, yield_per=_STREAM_PG_PROJECTED_BATCH_SIZE)
-                except DataError:
-                    scanned = None
-
-            if scanned is None:
-                portable_stmt = (
-                    select(
-                        model.id,
-                        model.created_at,
-                        model.message_metadata,
-                        User.id,
-                        User.username,
+                    .where(
+                        User.is_superuser.is_(False),
+                        ChatMessageUxSummary.created_at >= start,
+                        ChatMessageUxSummary.created_at < end,
+                        ChatMessageUxSummary.feedback_vote.is_not(None),
                     )
-                    .join(ChatSession, ChatSession.id == model.session_id)
-                    .join(User, User.id == ChatSession.user_id)
-                    .where(*base_filters)
-                )
-                scanned = _scan_votes(portable_stmt, yield_per=_STREAM_CHAT_BATCH_SIZE)
+                ).all()
+            )
+            if has_summary_table
+            else []
+        )
 
-            up_part, down_part, presets_part, entries_part, batch_seen = scanned
-            up_count += up_part
-            down_count += down_part
-            preset_counter.update(presets_part)
-            entries.extend(entries_part)
-            seen_message_ids.update(batch_seen)
+        if summary_vote_rows:
+            filtered_summary_ids: list[str] = []
+            for msg_id, fb_vote, fb_preset in summary_vote_rows:
+                if fb_vote == "up":
+                    up_count += 1
+                elif fb_vote == "down":
+                    down_count += 1
+                    if fb_preset:
+                        preset_counter[fb_preset] += 1
+                else:
+                    continue
+                if vote == "all" or fb_vote == vote:
+                    filtered_summary_ids.append(msg_id)
+
+            # Hydrate only the filtered voted IDs via chunked PK lookup (hot first, cold for remainder).
+            remaining_ids = list(filtered_summary_ids)
+            for model in models_to_scan:
+                if not remaining_ids:
+                    break
+                for offset in range(0, len(remaining_ids), _MISSING_ID_CHUNK_SIZE):
+                    id_chunk = remaining_ids[offset : offset + _MISSING_ID_CHUNK_SIZE]
+                    _, _, _, entries_part, batch_seen = _scan_model_votes(
+                        model, (col(model.id).in_(id_chunk),)
+                    )
+                    entries.extend(entries_part)
+                    seen_message_ids.update(batch_seen)
+                remaining_ids = [mid for mid in remaining_ids if mid not in seen_message_ids]
+
+            # Record all summary IDs as seen so un-backfilled check below never double-counts.
+            for msg_id, _, _ in summary_vote_rows:
+                seen_message_ids.add(msg_id)
+
+            # Single-query anti-join + PG JSON projection for any un-backfilled legacy rows.
+            for model in models_to_scan:
+                unbackfilled_filters = (
+                    *_window_feedback_filters(model),
+                    ~exists(
+                        select(literal(1)).where(ChatMessageUxSummary.message_id == model.id)
+                    ),
+                )
+                up_part, down_part, presets_part, entries_part, batch_seen = _scan_model_votes(
+                    model, unbackfilled_filters
+                )
+                up_count += up_part
+                down_count += down_part
+                preset_counter.update(presets_part)
+                entries.extend(entries_part)
+                seen_message_ids.update(batch_seen)
+        else:
+            # Fallback when chat_message_ux_summary has no votes in this window
+            # (e.g. un-backfilled legacy rows or empty window).
+            for model in models_to_scan:
+                up_part, down_part, presets_part, entries_part, batch_seen = _scan_model_votes(
+                    model, _window_feedback_filters(model)
+                )
+                up_count += up_part
+                down_count += down_part
+                preset_counter.update(presets_part)
+                entries.extend(entries_part)
+                seen_message_ids.update(batch_seen)
 
     entries.sort(
         key=lambda item: (item["created_at"], item["message_id"]),

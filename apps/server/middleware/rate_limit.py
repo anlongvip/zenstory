@@ -11,7 +11,9 @@ from functools import lru_cache
 from ipaddress import IPv4Network, IPv6Network, ip_address, ip_network
 from threading import Lock
 
+import redis
 from fastapi import Depends, HTTPException, Request, status
+from redis.commands.core import Script as RedisScript
 
 from config.datetime_utils import (
     beijing_date,
@@ -240,6 +242,44 @@ def _record_redis_failure(error: Exception) -> None:
     )
 
 
+# Atomic 1-RTT fixed-window increment + conditional TTL repair (avoids 2-3 RTTs
+# and eliminates the crash-without-TTL race between INCR and EXPIRE).
+_RATE_LIMIT_LUA = """
+local count = redis.call('INCR', KEYS[1])
+if count == 1 then
+    redis.call('EXPIRE', KEYS[1], ARGV[1])
+else
+    local ttl = redis.call('TTL', KEYS[1])
+    if ttl < 0 then
+        redis.call('EXPIRE', KEYS[1], ARGV[1])
+    end
+end
+return count
+"""
+# Stateless module-level Lua script (pre-encoded bytes -> no client reference,
+# no WeakKeyDictionary reference cycle, 1-RTT EVALSHA with automatic SCRIPT LOAD).
+_RATE_LIMIT_LUA_SCRIPT = RedisScript(None, _RATE_LIMIT_LUA.encode("utf-8"))
+
+
+def _eval_rate_limit_lua(client: object, redis_key: str, window_seconds: int) -> int | None:
+    if isinstance(client, redis.Redis):
+        raw_count = _RATE_LIMIT_LUA_SCRIPT(
+            keys=[redis_key],
+            args=[window_seconds],
+            client=client,
+        )
+        return int(raw_count[0] if isinstance(raw_count, (list, tuple)) else raw_count)
+
+    register_script = getattr(client, "register_script", None)
+    if callable(register_script):
+        raw_count = register_script(_RATE_LIMIT_LUA)(
+            keys=[redis_key],
+            args=[window_seconds],
+        )
+        return int(raw_count[0] if isinstance(raw_count, (list, tuple)) else raw_count)
+    return None
+
+
 def _check_rate_limit_redis(
     rate_key: str,
     max_requests: int,
@@ -257,13 +297,15 @@ def _check_rate_limit_redis(
         client = get_redis_client()
         redis_key = _build_redis_rate_key(rate_key)
 
-        current_count = int(client.incr(redis_key))
-        if current_count == 1:
-            client.expire(redis_key, window_seconds)
-        else:
-            ttl = int(client.ttl(redis_key))
-            if ttl < 0:
+        current_count = _eval_rate_limit_lua(client, redis_key, window_seconds)
+        if current_count is None:
+            current_count = int(client.incr(redis_key))
+            if current_count == 1:
                 client.expire(redis_key, window_seconds)
+            else:
+                ttl = int(client.ttl(redis_key))
+                if ttl < 0:
+                    client.expire(redis_key, window_seconds)
 
         if current_count > max_requests:
             return False, 0

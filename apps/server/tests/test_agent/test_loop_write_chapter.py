@@ -45,7 +45,9 @@ def workspace(db_session, monkeypatch):
     monkeypatch.setattr(activation_event_service, "record_ai_write_accepted", lambda *_a, **_k: None)
     user = User(username="loop-write-chapter", email="loop-write-chapter@example.test", hashed_password="unused", email_verified=True)
     project = Project(name="合成作品", owner_id=user.id, project_type="novel")
-    db_session.add_all([user, project])
+    db_session.add(user)
+    db_session.flush()
+    db_session.add(project)
     db_session.commit()
     return SimpleNamespace(user=user, project=project, session=db_session)
 
@@ -183,11 +185,13 @@ async def test_write_chapter_replaces_exactly_that_chapter_with_diff_and_undo(wo
     assert len(_drafts(workspace)) == 3
     assert NEW_BODY not in outcome.chat_text
 
-    # 编辑器直接展示已保存正文；事件保留前后稿供草稿冲突和恢复使用。
+    # 编辑器直接展示已保存正文；file_edit_end 瘦身为轻量 content_changed 标记，不再重复传整章正文。
     assert outcome.file_text(three.id).rstrip("\n") == NEW_BODY
     [edit_end] = outcome.of("file_edit_end")
-    assert edit_end.data["original_content"] == "合成第三章原文。\n第二段原文。"
-    assert edit_end.data["new_content"] == _content(workspace, three.id)
+    assert edit_end.data["content_changed"] is True
+    assert edit_end.data["original_content"] is None
+    assert edit_end.data["new_content"] is None
+    assert edit_end.data["new_length"] == len(_content(workspace, three.id))
     # 同一张卡补发真实结果：保存、字数、撤销锚点。
     final = _results(outcome, "write_chapter")[-1]["data"]
     assert final["body_saved"] is True and final["mutation_applied"] is True
@@ -421,10 +425,12 @@ async def test_a_second_write_chapter_for_an_armed_replacement_keeps_the_replace
     assert first["data"]["action"] == "replaced"
     assert second["status"] == "error" and second["error_type"] == "chapter_replace_pending"
     assert "action" not in second
-    # 正文仍按整章替换提交：diff 审阅、撤销锚点、原长度都在，没有当成新建的空章节。
+    # 正文仍按整章替换提交：轻量 content_changed、撤销锚点、原长度都在，没有当成新建的空章节。
     assert _content(workspace, three.id).rstrip("\n") == NEW_BODY
     [edit_end] = outcome.of("file_edit_end")
-    assert edit_end.data["original_content"] == "合成第三章原文。\n第二段原文。"
+    assert edit_end.data["content_changed"] is True
+    assert edit_end.data["original_content"] is None
+    assert edit_end.data["new_content"] is None
     final = _results(outcome, "write_chapter")[-1]["data"]
     assert final["body_saved"] is True and "undo" in final
     assert outcome.adapter._pending_file_write is None
@@ -448,7 +454,9 @@ async def test_replacement_armed_without_a_body_is_retried_within_the_turn(works
     assert NEW_BODY not in outcome.chat_text
     assert _content(workspace, three.id).rstrip("\n") == NEW_BODY
     [edit_end] = outcome.of("file_edit_end")
-    assert edit_end.data["original_content"] == "合成第三章原文。\n第二段原文。"
+    assert edit_end.data["content_changed"] is True
+    assert edit_end.data["original_content"] is None
+    assert edit_end.data["new_content"] is None
     assert _results(outcome, "write_chapter")[-1]["data"]["body_saved"] is True
     assert len(_drafts(workspace)) == 1
 
@@ -801,7 +809,9 @@ def screenplay_tools(workspace):
     project.project_type = "screenplay"
     script_folder = File(id=f"{project.id}-script-folder", project_id=project.id, title="剧本", file_type="folder")
     notes_folder = File(id=f"{project.id}-material-folder", project_id=project.id, title="素材", file_type="folder")
-    workspace.session.add_all([project, script_folder, notes_folder])
+    workspace.session.add(project)
+    workspace.session.flush()
+    workspace.session.add_all([script_folder, notes_folder])
     workspace.session.commit()
     episode = File(
         project_id=project.id, title="第3集 雨夜", content="合成第三集。", file_type="script", parent_id=script_folder.id
@@ -1579,7 +1589,9 @@ async def test_streamed_chapter_keeps_the_first_paragraph_indent(workspace, lead
     assert outcome.file_text(data["id"]).startswith("　　第一段")
     if existing:
         [edit_end] = outcome.of("file_edit_end")
-        assert edit_end.data["new_content"] == saved
+        assert edit_end.data["content_changed"] is True
+        assert edit_end.data["new_content"] is None
+        assert edit_end.data["new_length"] == len(saved)
 
 
 UNINDENTED_FIRST_BODY = "第一段合成正文。\n\n　　第二段合成正文。\n\n　　第三段合成正文。\n\n　　第四段合成正文。"
@@ -1605,9 +1617,11 @@ async def test_streamed_chapter_missing_only_the_first_indent_is_saved_indented(
 
     assert outcome.adapter.get_saved_file_word_counts()[data["id"]] == count_words(saved)
     if existing:
-        # diff 审阅里的新稿就是落库的正文。
+        # 轻量 file_edit_end 携带 content_changed 与落库长度，不重复传输整章正文。
         [edit_end] = outcome.of("file_edit_end")
-        assert edit_end.data["new_content"] == saved
+        assert edit_end.data["content_changed"] is True
+        assert edit_end.data["new_content"] is None
+        assert edit_end.data["new_length"] == len(saved)
         final = _results(outcome, "write_chapter")[-1]["data"]
         assert final["new_word_count"] == count_words(saved)
 

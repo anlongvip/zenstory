@@ -40,7 +40,7 @@ import {
   type StreamCompletionMeta,
 } from "../hooks/useAgentStream";
 import { useChatStreaming } from "../hooks/useChatStreaming";
-import { dropProgressOnlyItems } from "../lib/chatDisplayEvents";
+import { dropProgressOnlyItems, trimFinishedThinkingItems } from "../lib/chatDisplayEvents";
 import { MessageList, type Message, type MessageStatusCard } from "./MessageList";
 import { MessageInput } from "./MessageInput";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
@@ -77,7 +77,7 @@ import {
   getActiveStreamStatusText,
   isWriteToolResult,
 } from "../lib/agentRoundProgress";
-import { formatDailyResetLocalTime } from "../lib/dateUtils";
+import { formatDailyResetLocalTime, parseUTCDate } from "../lib/dateUtils";
 import { useQuotaRefreshAfterLeave } from "../hooks/useQuotaRefreshAfterLeave";
 import {
   exhaustionLeftFilesUnfinished,
@@ -212,6 +212,7 @@ const ChatPanelComponent: React.FC<ChatPanelProps> = () => {
   const disconnectReconcileTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const disconnectReconcileSeqRef = useRef(0);
   const roundBaselineBackendIdsRef = useRef<Set<string>>(new Set());
+  const roundBaselineLatestBackendIdRef = useRef<string | null>(null);
   const isStreamingRef = useRef(false);
   const isThinkingRef = useRef(false);
   const clearErrorRef = useRef<() => void>(() => {});
@@ -395,6 +396,7 @@ const ChatPanelComponent: React.FC<ChatPanelProps> = () => {
     queryClient,
     t,
     setMessages,
+    messagesRef,
     currentAgentSessionIdRef,
     setSuggestionDisplayState,
     onResetScrollForError,
@@ -554,8 +556,9 @@ const ChatPanelComponent: React.FC<ChatPanelProps> = () => {
       const endedEarly =
         completionMeta?.partial === true || completionMeta?.stoppedByAuthor === true;
       const assistantMessageId = completionMeta?.assistantMessageId;
+      const assistantCreatedAt = completionMeta?.createdAt;
 
-      const finishedItems = dropProgressOnlyItems(displayItems);
+      const finishedItems = trimFinishedThinkingItems(dropProgressOnlyItems(displayItems));
       const hasNonBlankFinishedItem = finishedItems.some(
         (item) =>
           (item.type !== "content" && item.type !== "thinking_content") ||
@@ -576,7 +579,7 @@ const ChatPanelComponent: React.FC<ChatPanelProps> = () => {
           backendMessageId: assistantMessageId,
           role: "assistant",
           content: accumulatedContent,
-          timestamp: new Date(),
+          timestamp: assistantCreatedAt ? parseUTCDate(assistantCreatedAt) : new Date(),
           statusCards: statusCards.length > 0 ? statusCards : undefined,
           toolResults,
           stopOutcome: completionMeta?.deliveryOutcome,
@@ -585,7 +588,10 @@ const ChatPanelComponent: React.FC<ChatPanelProps> = () => {
         };
         setMessages((prev) => [...prev, aiMessage]);
 
-        if (currentProjectId && (!endedEarly || assistantMessageId)) {
+        // When SSE `done` already delivered both the persisted message ID and
+        // server timestamp, skip the redundant `GET /recent` hydration round-trip.
+        const hasDirectIdentity = Boolean(assistantMessageId && assistantCreatedAt);
+        if (currentProjectId && !hasDirectIdentity && (!endedEarly || assistantMessageId)) {
           void hydrateAssistantBackendMessage(
             currentProjectId,
             aiMessage.id,
@@ -668,6 +674,7 @@ const ChatPanelComponent: React.FC<ChatPanelProps> = () => {
   ) => {
     const reconcileSeq = ++disconnectReconcileSeqRef.current;
     const baselineIds = new Set(roundBaselineBackendIdsRef.current);
+    const baselineAfterId = roundBaselineLatestBackendIdRef.current;
     const targetSessionId = currentAgentSessionIdRef.current;
     const ownsReconcile = () =>
       disconnectReconcileSeqRef.current === reconcileSeq &&
@@ -698,6 +705,7 @@ const ChatPanelComponent: React.FC<ChatPanelProps> = () => {
         baselineIds,
         targetSessionId,
         shouldApply,
+        baselineAfterId,
       ).then((reconciled) => {
         if (!ownsReconcile()) return;
         if (reconciled) {
@@ -845,6 +853,7 @@ const ChatPanelComponent: React.FC<ChatPanelProps> = () => {
       const reconcileSeq = ++disconnectReconcileSeqRef.current;
       const targetProjectId = currentProjectId;
       const baselineIds = new Set(roundBaselineBackendIdsRef.current);
+      const baselineAfterId = roundBaselineLatestBackendIdRef.current;
       const targetSessionId = currentAgentSessionIdRef.current;
       disconnectReconcileTimerRef.current = setTimeout(() => {
         disconnectReconcileTimerRef.current = null;
@@ -870,6 +879,7 @@ const ChatPanelComponent: React.FC<ChatPanelProps> = () => {
           baselineIds,
           targetSessionId,
           shouldApply,
+          baselineAfterId,
         ).then((reconciled) => {
           if (!reconciled || !shouldApply()) {
             reportVerdict(false);
@@ -1203,11 +1213,11 @@ const ChatPanelComponent: React.FC<ChatPanelProps> = () => {
 
       historyRequestSeqRef.current += 1;
       cancelPendingDisconnectReconcile();
-      roundBaselineBackendIdsRef.current = new Set(
-        messagesRef.current
-          .map((item) => item.backendMessageId)
-          .filter((id): id is string => Boolean(id)),
-      );
+      const roundBaselineIds = messagesRef.current
+        .map((item) => item.backendMessageId)
+        .filter((id): id is string => Boolean(id));
+      roundBaselineBackendIdsRef.current = new Set(roundBaselineIds);
+      roundBaselineLatestBackendIdRef.current = roundBaselineIds.at(-1) ?? null;
       setIsLoadingMoreHistory(false);
       resetSuggestionsForNewRound();
 
@@ -1316,11 +1326,11 @@ const ChatPanelComponent: React.FC<ChatPanelProps> = () => {
     historyRequestSeqRef.current += 1;
     cancelPendingDisconnectReconcile();
     // Whatever history holds now predates this round's result.
-    roundBaselineBackendIdsRef.current = new Set(
-      (loadedMessages ?? messagesRef.current)
-        .map((item) => item.backendMessageId)
-        .filter((id): id is string => Boolean(id)),
-    );
+    const resumedBaselineIds = (loadedMessages ?? messagesRef.current)
+      .map((item) => item.backendMessageId)
+      .filter((id): id is string => Boolean(id));
+    roundBaselineBackendIdsRef.current = new Set(resumedBaselineIds);
+    roundBaselineLatestBackendIdRef.current = resumedBaselineIds.at(-1) ?? null;
     setIsLoadingMoreHistory(false);
     resetSuggestionsForNewRound();
     if (run.session_id) currentAgentSessionIdRef.current = run.session_id;
@@ -1970,6 +1980,7 @@ const ChatPanelComponent: React.FC<ChatPanelProps> = () => {
                     canRetry={canRetryStreamError}
                     isMobile={isMobile}
                     onRetry={handleRetry}
+                    onQuickDraftAction={handleIterationAssistAction}
                     onOpenUpgradeModal={() => quotaState.setShowQuotaUpgradeModal(true)}
                   />
                 )}

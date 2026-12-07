@@ -24,9 +24,13 @@ vi.mock('../apiClient', () => ({
   },
 }))
 
-vi.mock('../i18n-helpers', () => ({
-  getLocale: vi.fn(() => 'en'),
-}))
+vi.mock('../i18n-helpers', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../i18n-helpers')>()
+  return {
+    ...actual,
+    getLocale: vi.fn(() => 'en'),
+  }
+})
 
 describe('chatApi', () => {
   beforeEach(() => {
@@ -54,7 +58,7 @@ describe('chatApi', () => {
 
       expect(result).toEqual(mockMessages)
       expect(mockApiGet).toHaveBeenCalledWith(
-        '/api/v1/chat/session/project-1/recent?limit=20',
+        '/api/v1/chat/session/project-1/recent?limit=20&include_thinking=false',
         undefined,
       )
     })
@@ -67,7 +71,7 @@ describe('chatApi', () => {
       await getRecentMessages('project-1', 50, controller.signal)
 
       expect(mockApiGet).toHaveBeenCalledWith(
-        '/api/v1/chat/session/project-1/recent?limit=50',
+        '/api/v1/chat/session/project-1/recent?limit=50&include_thinking=false',
         { signal: controller.signal },
       )
     })
@@ -79,9 +83,57 @@ describe('chatApi', () => {
       await getRecentMessages('project-1', 50, controller.signal, 'assistant/1?tag=a&b')
 
       expect(mockApiGet).toHaveBeenCalledWith(
-        '/api/v1/chat/session/project-1/recent?limit=50&message_id=assistant%2F1%3Ftag%3Da%26b',
+        '/api/v1/chat/session/project-1/recent?limit=50&include_thinking=false&message_id=assistant%2F1%3Ftag%3Da%26b',
         { signal: controller.signal },
       )
+    })
+
+    it('passes before_id, after_id, and explicit include_thinking cursor options', async () => {
+      mockApiGet.mockResolvedValue([])
+
+      await getRecentMessages('project-1', 51, { beforeId: 'msg-oldest' })
+      expect(mockApiGet).toHaveBeenLastCalledWith(
+        '/api/v1/chat/session/project-1/recent?limit=51&include_thinking=false&before_id=msg-oldest',
+        undefined,
+      )
+
+      await getRecentMessages('project-1', 50, { afterId: 'msg-latest', includeThinking: true })
+      expect(mockApiGet).toHaveBeenLastCalledWith(
+        '/api/v1/chat/session/project-1/recent?limit=50&include_thinking=true&after_id=msg-latest',
+        undefined,
+      )
+    })
+
+    it('fetches and caches lazy thinking blocks with deduplication', async () => {
+      chatApiModule.clearThinkingBlockCache()
+      mockApiGet.mockResolvedValueOnce({
+        message_id: 'msg-1',
+        thinking_blocks: [{ index: 0, content: 'Full historical reasoning' }],
+      })
+
+      const [first, second] = await Promise.all([
+        chatApiModule.fetchMessageThinkingBlocks('msg-1'),
+        chatApiModule.fetchMessageThinkingBlocks('msg-1'),
+      ])
+      expect(first).toEqual([{ index: 0, content: 'Full historical reasoning' }])
+      expect(second).toEqual(first)
+      expect(mockApiGet).toHaveBeenCalledTimes(1)
+      expect(mockApiGet).toHaveBeenCalledWith('/api/v1/chat/messages/msg-1/thinking', undefined)
+
+      // Subsequent read serves from in-memory cache
+      const cached = await chatApiModule.fetchMessageThinkingBlocks('msg-1')
+      expect(cached).toEqual(first)
+      expect(mockApiGet).toHaveBeenCalledTimes(1)
+
+      // Clear on logout forces fresh fetch
+      chatApiModule.clearThinkingBlockCache()
+      mockApiGet.mockResolvedValueOnce({
+        message_id: 'msg-1',
+        thinking_blocks: [{ index: 0, content: 'Refetched' }],
+      })
+      const refetched = await chatApiModule.fetchMessageThinkingBlocks('msg-1')
+      expect(refetched[0].content).toBe('Refetched')
+      expect(mockApiGet).toHaveBeenCalledTimes(2)
     })
 
     it('propagates API errors', async () => {
@@ -124,6 +176,29 @@ describe('chatApi', () => {
 
       expect(mockApiPost).toHaveBeenCalledWith(
         '/api/v1/chat/session/project-1/new?title=%E6%96%B0%E5%AF%B9%E8%AF%9D',
+      )
+    })
+
+    it.each([
+      ['zh-TW', '新對話'],
+      ['id', 'Obrolan Baru'],
+      ['pt', 'Nova conversa'],
+      ['es', 'Nuevo Chat'],
+      ['ja', '新しいチャット'],
+      ['ko', '새 대화'],
+      ['vi', 'Cuộc trò chuyện mới'],
+    ] as const)('creates new session with localized default title for %s', async (locale, expectedTitle) => {
+      const { getLocale } = await import('../i18n-helpers')
+      const mockGetLocale = getLocale as ReturnType<typeof vi.fn>
+      mockGetLocale.mockReturnValue(locale)
+
+      mockApiPost.mockResolvedValue({ id: `session-${locale}` })
+
+      await createNewSession('project-1')
+
+      const expectedParams = new URLSearchParams({ title: expectedTitle }).toString()
+      expect(mockApiPost).toHaveBeenCalledWith(
+        `/api/v1/chat/session/project-1/new?${expectedParams}`,
       )
     })
 

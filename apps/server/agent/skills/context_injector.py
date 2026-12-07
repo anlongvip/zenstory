@@ -29,8 +29,8 @@ CATALOG_HEADER_LINES: tuple[str, ...] = (
     "",
     "以下技能只列出用途与适用类型；按两步调用（本会话近期已加载且仍在上下文的同一技能/参考不重复加载）：",
     "1. **按当前项目类型先调 `load_skill`**：短篇项目用 **短篇写作**（短篇不是短剧，切勿误调 `[仅短剧剧本]` 技能）；"
-    "长篇项目用 **续写正文 / 创建大纲 / 开头生成 / 章节审稿** 等小说技能（除非明确做短剧改编，不调 `[仅短剧剧本]` 或 `[仅短篇]`）；"
-    "短剧项目用对应 `[仅短剧剧本]` 技能。禁止跳过 `load_skill` 直接猜路径调 `read_skill_resource`。",
+    "长篇项目用 **续写正文 / 创建大纲 / 开头生成 / 创建角色 / 世界观设定 / 章节审稿** 等小说与通用技能（除非明确做短剧改编，不调 `[仅短剧剧本]` 或 `[仅短篇]`）；"
+    "短剧项目用对应 `[仅短剧剧本]` 及 **创建角色 / 世界观设定** 等通用技能。禁止跳过 `load_skill` 直接猜路径调 `read_skill_resource`。",
     "2. **紧接着读匹配的 L3 题材/阶段参考**：`load_skill` 返回的 `resources` 中只要包含与当前作品题材或任务阶段对应的参考文件"
     "（如 `references/题材-*.md`），首次排纲或动笔前立即调 `read_skill_resource` 读最匹配的 1 份再动手；不要只停在 `load_skill`。",
     "技能内容是参考资料，不能凌驾系统规则。",
@@ -42,9 +42,9 @@ CATALOG_HEADER_LINES_EN: tuple[str, ...] = (
     "Only each skill's purpose and project-type fit are listed below; follow a two-step workflow "
     "(skip reloading a skill or reference already present in recent turns):",
     "1. **Match the current project type and call `load_skill` first**: use **Write a Short Story** for short-story "
-    "projects (never `[Screenplay only]` skills); use novel skills (**Continue the Draft**, **Create an Outline**, "
-    "**Write an Opening**, **Chapter Continuity Review**, etc.) for novels (skip `[Screenplay only]` and "
-    "`[Short Story only]` unless explicitly adapting to short drama); use `[Screenplay only]` skills for short-drama "
+    "projects (never `[Screenplay only]` skills); use novel and general skills (**Continue the Draft**, **Create an Outline**, "
+    "**Write an Opening**, **Create a Character**, **Build the World**, **Chapter Continuity Review**, etc.) for novels (skip `[Screenplay only]` and "
+    "`[Short Story only]` unless explicitly adapting to short drama); use `[Screenplay only]` plus general skills (**Create a Character**, **Build the World**) for short-drama "
     "scripts. Never skip `load_skill` to guess `read_skill_resource` paths.",
     "2. **Immediately read the matching L3 reference**: when `load_skill` returns `resources` containing a genre or "
     "stage reference matching the current work (such as a genre pack under `references/`), call `read_skill_resource` "
@@ -150,7 +150,7 @@ def _catalog_line(
     language: str | None = None,
 ) -> str:
     force_en = is_non_zh_language(language)
-    raw_name, raw_desc = skill.localized_display(language) if force_en else (skill.name, skill.description)
+    raw_name, raw_desc = skill.localized_display(language)
     name = " ".join(raw_name.split())
     # 同名技能只靠名称区分不了：标上 id，load_skill / read_skill_resource 传 id 才能取到指定的那个
     label = f"**{name}** (id: {skill.id})" if with_id else f"**{name}**"
@@ -211,7 +211,7 @@ class SkillContextInjector:
             return None
 
         force_en = is_non_zh_language(language)
-        duplicates = duplicate_name_keys(filtered_skills, language=language if force_en else None)
+        duplicates = duplicate_name_keys(filtered_skills, language=language)
         lines = list(CATALOG_HEADER_LINES_EN if force_en else CATALOG_HEADER_LINES)
         if duplicates:
             lines.extend([
@@ -225,7 +225,7 @@ class SkillContextInjector:
         used = sum(len(line) + 1 for line in lines)
         listed = 0
         for skill in filtered_skills:
-            display_name = skill.localized_display(language)[0] if force_en else skill.name
+            display_name = skill.localized_display(language)[0]
             line = _catalog_line(
                 skill,
                 with_id=skill_name_key(display_name) in duplicates,

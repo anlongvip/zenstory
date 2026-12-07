@@ -5,8 +5,7 @@ Provides endpoints for exporting project content to downloadable files.
 """
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends
-from fastapi.responses import Response
+from fastapi import APIRouter, Depends, Header, Response
 from sqlmodel import Session
 
 from core.error_codes import ErrorCode
@@ -24,12 +23,36 @@ logger = get_logger(__name__)
 
 router = APIRouter(prefix="/api/v1", tags=["export"])
 
+# Export filename suffix per locale: (draft_suffix, script_suffix)
+_EXPORT_FILENAME_SUFFIXES: dict[str, tuple[str, str]] = {
+    "zh": ("正文", "正文"),
+    "zh-TW": ("正文", "劇本"),
+    "en": ("Draft", "Script"),
+    "id": ("Naskah", "Skrip"),
+    "pt": ("Manuscrito", "Roteiro"),
+    "es": ("Manuscrito", "Guion"),
+    "ja": ("本文", "脚本"),
+    "ko": ("원고", "대본"),
+    "vi": ("Bản thảo", "Kịch bản"),
+}
+
+
+def _export_filename_suffix(lang: str | None, *, is_script: bool) -> str:
+    from core.i18n import canonical_language
+
+    resolved = "zh" if (not lang or not lang.strip()) else (canonical_language(lang) or "en")
+    draft_suffix, script_suffix = _EXPORT_FILENAME_SUFFIXES.get(
+        resolved, _EXPORT_FILENAME_SUFFIXES["en"]
+    )
+    return script_suffix if is_script else draft_suffix
+
 
 @router.get("/projects/{project_id}/export/drafts")
 def export_project_drafts(
     project_id: str,
     current_user: User = Depends(get_current_active_user),
-    session: Session = Depends(get_session)
+    session: Session = Depends(get_session),
+    accept_language: str | None = Header(default=None),
 ):
     """
     Export all drafts from a project as a single TXT file.
@@ -79,8 +102,13 @@ def export_project_drafts(
         )
 
     # 3. Generate export content
+    from core.i18n import resolve_user_language
+
+    lang = resolve_user_language(session, current_user.id, accept_language)
     content = export_drafts_to_txt(session, project_id, title=project.name)
-    filename = f"{project.name}_正文.txt"
+    is_script = project.project_type == "screenplay"
+    suffix = _export_filename_suffix(lang, is_script=is_script)
+    filename = f"{project.name}_{suffix}.txt"
 
     if not content:
         log_with_context(

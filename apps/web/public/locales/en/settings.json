@@ -19,7 +19,6 @@
     "autoSaveInterval": "Auto-Save Draft Interval"
   },
   "theme": {
-    "title": "Appearance",
     "mode": "Theme Mode",
     "dark": "Dark Theme",
     "light": "Light Theme",
@@ -36,8 +35,15 @@
   "language": {
     "title": "Language Preferences",
     "label": "Interface Language",
-    "zh": "中文",
-    "en": "English"
+    "zh": "简体中文",
+    "zh-TW": "繁體中文",
+    "en": "English",
+    "id": "Bahasa Indonesia",
+    "pt": "Português",
+    "es": "Español",
+    "ja": "日本語",
+    "ko": "한국어",
+    "vi": "Tiếng Việt"
   },
   "privacy": {
     "title": "Privacy",
@@ -56,22 +62,17 @@
   "apiKeys": {
     "title": "API Keys",
     "create": "Create Key",
-    "createTitle": "Create New API Key",
     "delete": "Delete",
     "deleteTitle": "Delete API Key",
     "deleteConfirm": "This can’t be undone. Tools using this key will lose access to your projects.",
     "regenerate": "Regenerate",
     "regenerateTitle": "Regenerate API Key",
     "regenerateConfirm": "The old key stops working immediately. Tools signed in with it need to sign in again with the new key.",
-    "regenerating": "Regenerating…",
     "createdTitle": "API Key Created",
     "copyWarning": "Copy the key now. You won’t be able to see it again after closing.",
     "done": "Done",
-    "loading": "Loading…",
     "noKeys": "No API keys yet",
-    "created": "Created",
     "lastUsed": "Last used",
-    "expires": "Expires",
     "disable": "Disable",
     "enable": "Enable",
     "status": {
@@ -88,26 +89,17 @@
       "description": "Description",
       "descriptionPlaceholder": "Optional, e.g. which computer it’s for",
       "permissions": "Permissions",
-      "projectIds": "Project IDs (comma-separated)",
-      "projectIdsPlaceholder": "Leave empty for all projects",
       "expiresAt": "Expiration Date",
       "never": "Never expires",
       "days": "days"
     },
     "errors": {
-      "fetchFailed": "Couldn’t load API keys. Please try again.",
-      "createFailed": "Couldn’t create the key. Please try again.",
-      "deleteFailed": "Couldn’t delete the key. Please try again.",
-      "regenerateFailed": "Couldn’t regenerate the key. Please try again.",
-      "toggleFailed": "Couldn’t change the key status. Please try again.",
       "nameRequired": "Please enter a name",
       "permissionRequired": "Select at least one permission"
     },
     "emptyState": "Create a key, then follow the steps above to connect your AI agent.",
     "testConnection": "Test Connection",
-    "testing": "Testing…",
     "testSuccess": "Connected. This key works.",
-    "testFailed": "Connection failed: {{error}}",
     "hintBar": "Only paste your key in the terminal, never into an AI chat. If a key leaks, disable or regenerate it anytime.",
     "createdNextSteps": "Run these commands in your terminal to connect (don’t paste the key into an AI chat):",
     "copy": "Copy",
@@ -142,9 +134,9 @@
     "redeemTitle": "Redeem a code",
     "redeem": "Redeem",
     "codeLabel": "Redeem Code",
-    "codeRequired": "Please enter a redeem code",
+    "codeRequired": "Please enter a redemption code",
     "invalidFormat": "That doesn't look like a valid code. Check for missing characters.",
-    "redeemFailed": "Redemption failed. Please check the redeem code",
+    "redeemFailed": "Redemption failed. Please check the code",
     "redeemSuccess": "Redeemed successfully!",
     "featuresTitle": "Plan Benefits",
     "unlimited": "Unlimited",
@@ -155,7 +147,7 @@
     "upgradeNow": "Get Pro",
     "upgradeSuggestion": "Get Pro for unlimited AI messages",
     "notIncluded": "Not included",
-    "redeemDone": "Start using",
+    "redeemDone": "Start writing",
     "loadFailed": "Couldn't load plan status. Please try again."
   },
   "points": {

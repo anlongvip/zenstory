@@ -17,6 +17,7 @@ from sqlmodel import select
 
 from agent.skills.package import read_skill_zip
 from models import PublicSkill, SkillResource, UsageQuota, User, UserAddedSkill, UserSkill
+from tests._factories import make_user
 
 SKILL_MD = """---
 name: suspense-master
@@ -41,17 +42,8 @@ def _zip(entries: dict[str, str | bytes]) -> bytes:
 
 
 async def _login(client: AsyncClient, db_session, username: str) -> tuple[User, dict[str, str]]:
-    from services.core.auth_service import hash_password
 
-    user = User(
-        username=username,
-        email=f"{username}@example.com",
-        hashed_password=hash_password("password123"),
-        email_verified=True,
-        is_active=True,
-    )
-    db_session.add(user)
-    db_session.commit()
+    user = make_user(db_session, username, email=f"{username}@example.com")
     response = await client.post("/api/auth/login", data={"username": username, "password": "password123"})
     assert response.status_code == 200
     return user, {"Authorization": f"Bearer {response.json()['access_token']}"}
@@ -526,13 +518,13 @@ async def test_import_parses_package_in_worker_thread(client: AsyncClient, db_se
 
     _user, headers = await _login(client, db_session, "pkg_to_thread")
     offloaded: list[object] = []
-    real_to_thread = skills_api.asyncio.to_thread
+    real_run_in_threadpool = skills_api.run_in_threadpool
 
-    async def spy_to_thread(func, /, *args, **kwargs):
+    async def spy_run_in_threadpool(func, /, *args, **kwargs):
         offloaded.append(func)
-        return await real_to_thread(func, *args, **kwargs)
+        return await real_run_in_threadpool(func, *args, **kwargs)
 
-    monkeypatch.setattr(skills_api.asyncio, "to_thread", spy_to_thread)
+    monkeypatch.setattr(skills_api, "run_in_threadpool", spy_run_in_threadpool)
 
     response = await _import(client, headers, "SKILL.md", SKILL_MD.encode())
 

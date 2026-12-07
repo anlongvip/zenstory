@@ -577,11 +577,43 @@ def _body_in_reply_next_step(title: str, tool_name: str) -> str:
     return f"「{title}」的正文就是这条回复里 {tool_name} 之前写的那段 <file> 正文，已存进这个文件，不要再写一遍。"
 
 
-def _awaiting_body_data(data: dict[str, Any], title: str) -> dict[str, Any]:
+_DRAFT_PROSE_RECENCY_ANCHOR_ZH = (
+    " 落笔手艺（作者或本书另有文风要求时以作者为准）："
+    "1) 拒电报体：连贯动作、反应与主角内心盘算合进 1–3 句完整段，多用「可是/偏偏/干脆/哪知道/反正/省得/结果」等口语因果，禁把 4–15 字短句单拆成段；"
+    "2) 交锋可 3–6 轮裸对白直推，禁没抬头/声音不高/半拍/指节/端杯/敲桌/眸色一暗；"
+    "3) 重场按「苗头→初反应/误判→加压阻滞→掀牌与二次反应」四拍演透，续写直奔下一拍不倒带。"
+)
+_DRAFT_PROSE_RECENCY_ANCHOR_EN = (
+    " Prose anchor (author's requested voice always wins): "
+    "1) Avoid telegraph fragments—blend continuous action, reaction, and interior calculation into 1–3 sentence paragraphs with natural connectives (yet, still, turns out); "
+    "2) Allow 3–6 bare punchy dialogue turns in clashes, avoiding per-line sipping/sleeve-tugging/white knuckles; "
+    "3) Unfold key scenes in 4 beats and continue directly from the next beat without rewinding."
+)
+
+
+def _draft_prose_recency_anchor(file_type: str | None, language: str | None) -> str:
+    """Return a concise recency-edge prose anchor for novel/short-story draft writes only."""
+    if file_type != "draft":
+        return ""
+    from core.i18n import is_zh_language
+
+    return _DRAFT_PROSE_RECENCY_ANCHOR_ZH if (not language or is_zh_language(language)) else _DRAFT_PROSE_RECENCY_ANCHOR_EN
+
+
+def _awaiting_body_data(
+    data: dict[str, Any],
+    title: str,
+    *,
+    language: str | None = None,
+) -> dict[str, Any]:
     """create_file 建好了空文件：告诉模型下一次回复就写正文。
 
     下一次回复没写正文就调用的工具会被拒绝（``tools_adapter.file_body_pending_text``）。
     """
+    craft_anchor = _draft_prose_recency_anchor(
+        str(data.get("file_type")) if data.get("file_type") is not None else None,
+        language,
+    )
     return {
         **data,
         "awaiting_body": True,
@@ -590,6 +622,7 @@ def _awaiting_body_data(data: dict[str, Any], title: str) -> dict[str, Any]:
             "不要在思考里重新推演全盘方案或预写全文；回复第一行直接输出 <file> 写完整正文，写完用 </file> 结束；"
             "不要对新建空文件调用 edit_file 写入正文，写完 </file> 之前也不要调用任何其他工具"
             "（read_files / search_files / write_chapter / edit_file / update_project 都会被拒绝）。"
+            f"{craft_anchor}"
         ),
     }
 
@@ -665,7 +698,7 @@ def _repeat_of_pending_empty_file(
     )
     data = serialize_file(row, omit_fields=WRITE_FILE_OMITTED_FIELDS)
     data["content"] = ""
-    data = _awaiting_body_data(data, title)
+    data = _awaiting_body_data(data, title, language=req_ctx.language)
     data["next_step"] = "不要再调用 create_file。" + data["next_step"]
     return _make_result(
         {"status": "success", "mutation_applied": False, "data": data},
@@ -700,6 +733,7 @@ _AUTHOR_LINE_ITER_RE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n|$)")
 _CANONICAL_LINE_SEP = r"[ \t]*(?:\r\n|\r|\n)(?:[ \t]*(?:\r\n|\r|\n))*"
 _SOURCE_SNAP_MIN_CHARS = 500
 _SOURCE_SNAP_MIN_LINE_MATCH_RATIO = 0.98
+_SOURCE_SNAP_SINGLE_LINE_MAX_CHAR_DIFF = 4
 _SOURCE_QUOTE_FOLD_TABLE = str.maketrans(
     {
         **dict.fromkeys('"“”„＂「」«»', '"'),
@@ -831,11 +865,13 @@ def _match_verbatim_author_span(author_message: str, source_text: str) -> str | 
 
 
 def _match_long_paste_verbatim_snap(author_message: str, source_text: str) -> str | None:
-    """长原文粘贴（>=500 字符）的 98% 逐行对齐回切：返回作者消息原始字节切片。
+    """长原文粘贴（>=500 字符）的逐行对齐回切：返回作者消息原始字节切片。
 
-    仅在首尾非空行各自在作者消息中按顺序唯一命中、行数完全一致（禁止跳段/漏行/插行）、
-    且至少 98% 的非空行在 NFC + 弯直引号归一化后一致、差异字符极少（容忍模型 JSON 复制偶发的 1–3 个乱码/错字，如 U+FFFD）时生效，
-    落库始终取作者原始切片 author_message[start:end]，保证 100% 作者原文保真。
+    仅在作者消息中存在唯一一个行数完全一致（禁止跳段/漏行/插行）且首尾非空行匹配的连续窗口、
+    且满足以下任一严格条件时生效：
+    - 至少 98% 的非空行在 NFC + 弯直引号归一化后完全一致；或
+    - 至少 3 行且仅 1 个内部行存在极小字符差异（编辑距离 <= 4，容忍长段落粘贴 <50 行时模型 JSON 复制偶发的 1–2 个错字/乱码/漏字）；
+    且总差异字符不超过 max(10, 2%)。落库始终取作者原始切片 author_message[start:end]，保证 100% 作者原文保真。
     """
     from difflib import SequenceMatcher
 
@@ -860,16 +896,19 @@ def _match_long_paste_verbatim_snap(author_message: str, source_text: str) -> st
         first_l = first_cand.lstrip(" \t")
         first_hits = [idx for idx, text in enumerate(norm_author_lines) if text.lstrip(" \t") == first_l]
     last_hits = [idx for idx, text in enumerate(norm_author_lines) if text == last_cand]
-    if len(first_hits) != 1 or len(last_hits) != 1:
+    window = len(cand_lines)
+    last_hit_set = set(last_hits)
+    candidate_windows = [
+        (first_idx, first_idx + window - 1)
+        for first_idx in first_hits
+        if (first_idx + window - 1) in last_hit_set
+    ]
+    if len(candidate_windows) != 1:
         return None
-    first_idx, last_idx = first_hits[0], last_hits[0]
-    if first_idx >= last_idx:
-        return None
+    first_idx, last_idx = candidate_windows[0]
 
     slice_lines = author_lines[first_idx : last_idx + 1]
     norm_slice_lines = norm_author_lines[first_idx : last_idx + 1]
-    if len(slice_lines) != len(cand_lines):
-        return None
 
     exact_count = 0
     mismatched_pairs: list[tuple[str, str]] = []
@@ -881,9 +920,6 @@ def _match_long_paste_verbatim_snap(author_message: str, source_text: str) -> st
         else:
             mismatched_pairs.append((author_text, cand_text))
 
-    if exact_count / len(cand_lines) < _SOURCE_SNAP_MIN_LINE_MATCH_RATIO:
-        return None
-
     raw_slice = author_message[slice_lines[0][0] : slice_lines[-1][1]].replace("\r\n", "\n").replace("\r", "\n")
     char_diff = 0
     for author_text, cand_text in mismatched_pairs:
@@ -891,6 +927,15 @@ def _match_long_paste_verbatim_snap(author_message: str, source_text: str) -> st
             block.size for block in SequenceMatcher(None, author_text, cand_text, autojunk=False).get_matching_blocks()
         )
         char_diff += (len(author_text) + len(cand_text)) - 2 * matched_chars
+
+    line_ratio_ok = exact_count / len(cand_lines) >= _SOURCE_SNAP_MIN_LINE_MATCH_RATIO
+    single_line_typo_ok = (
+        len(cand_lines) >= 3
+        and len(mismatched_pairs) == 1
+        and char_diff <= _SOURCE_SNAP_SINGLE_LINE_MAX_CHAR_DIFF
+    )
+    if not (line_ratio_ok or single_line_typo_ok):
+        return None
     if char_diff > max(10, int(len(raw_slice) * 0.02)):
         return None
     return raw_slice
@@ -1052,19 +1097,63 @@ def _resolve_chapter_target(
         return None
 
 
+_CHAPTER_LABELS_BY_LANG: dict[str, tuple[str, str]] = {
+    "en": ("Chapter", "Episode"),
+    "id": ("Bab", "Episode"),
+    "pt": ("Capítulo", "Episódio"),
+    "es": ("Capítulo", "Episodio"),
+    "ru": ("Глава", "Эпизод"),
+    "vi": ("Chương", "Tập"),
+    "fr": ("Chapitre", "Épisode"),
+    "ar": ("الفصل", "الحلقة"),
+    "bn": ("অধ্যায়", "পর্ব"),
+}
+
+
 def _chapter_title(
     title: str, number: int, unit: str, *, language: str | None = None
 ) -> str:
-    """标题不带章号时补上（展示格式）：中文标题/中文项目补「第N章」，其余补「Chapter N」。"""
+    """标题不带章号时补上（展示格式）：按语言与文本脚本选择自然前缀，不强加英文 Chapter 或中文第N章。"""
     text = title.strip()
-    label = "Chapter" if unit == "章" else "Episode"
+    lang_code = (language or "").strip().replace("_", "-").lower()
+    primary = lang_code.split("-")[0] if lang_code else ""
+    is_episode = unit != "章"
+
+    # Script-aware prefixing for non-Latin scripts in title text
     if not text:
-        if language and not language.strip().lower().startswith("zh"):
-            return f"{label} {number}"
+        if primary == "ko":
+            return f"제{number}{'화' if is_episode else '장'}"
+        if primary == "ja":
+            return f"第{number}{'話' if is_episode else '章'}"
+        if primary in _CHAPTER_LABELS_BY_LANG:
+            lbl = _CHAPTER_LABELS_BY_LANG[primary][1 if is_episode else 0]
+            return f"{lbl} {number}"
+        if primary and primary != "zh":
+            lbl = "Episode" if is_episode else "Chapter"
+            return f"{lbl} {number}"
         return f"第{number}{unit}"
+
+    if text and extract_chapter_like_sequence_number(text) is not None:
+        return text
+
+    if re.search(r"[\u3040-\u30ff]", text) or (primary == "ja" and _CJK_RE.search(text)):
+        return f"第{number}{'話' if is_episode else '章'} {text}"
+    if re.search(r"[\uac00-\ud7af]", text):
+        return f"제{number}{'화' if is_episode else '장'} {text}"
     if _CJK_RE.search(text):
         return f"第{number}{unit} {text}"
-    return f"{label} {number}: {text}"
+    if re.search(r"[\u0980-\u09ff]", text):
+        lbl = "পর্ব" if is_episode else "অধ্যায়"
+        return f"{lbl} {number}: {text}"
+    if re.search(r"[\u0600-\u06ff]", text):
+        lbl = "الحلقة" if is_episode else "الفصل"
+        return f"{lbl} {number}: {text}"
+    if re.search(r"[\u0400-\u04ff]", text):
+        lbl = "Эпизод" if is_episode else "Глава"
+        return f"{lbl} {number}: {text}"
+
+    lbl = _CHAPTER_LABELS_BY_LANG.get(primary, ("Chapter", "Episode"))[1 if is_episode else 0]
+    return f"{lbl} {number}: {text}"
 
 
 def _resolve_chapter_language(
@@ -1460,7 +1549,7 @@ def _write_chapter_replace(
                 chapter=number,
             )
         # 这一章就是本请求刚建、还在等正文的那个文件：交回它，下一次回复照常写正文。
-        data = _awaiting_body_data(data, str(row.title or ""))
+        data = _awaiting_body_data(data, str(row.title or ""), language=req_ctx.language)
         data["action"] = WRITE_CHAPTER_ACTION_CREATED
         if content and req_ctx.pending_empty_file_version(file_id) is None:
             # 复用的已有文件（不是本请求建的）已经有正文：带上原长度，截断补全时不整体覆盖它。
@@ -1539,6 +1628,7 @@ def _write_chapter_replace(
                 "回复第一行直接输出 <file> 写这一章完整的新正文（不是改动片段），写完用 </file> 结束；"
                 "写完之前不要调用任何工具（read_files / search_files / write_chapter / edit_file / update_project 都会被拒绝）。"
                 "保存后原稿可在历史版本里找回（也可在聊天修改卡撤销）。"
+                f"{_draft_prose_recency_anchor(row.file_type, req_ctx.language)}"
             ),
         }
     )
@@ -1714,7 +1804,7 @@ def _create_file_sync(
             if body_in_reply:
                 data = {**data, "body_in_reply": True, "next_step": _body_in_reply_next_step(title, tool_name)}
             elif awaiting_body:
-                data = _awaiting_body_data(data, title)
+                data = _awaiting_body_data(data, title, language=req_ctx.language)
             elif empty_by_request:
                 data = {**data, "empty_by_request": True}
             return _make_result(
@@ -3175,7 +3265,13 @@ def _suggest_auto_current_phase_from_drafts(session: Session, project_id: str) -
         return None
 
     # live run 2 场景 A：短剧项目被写成「已写至第3章」。短篇也是按章写，只有剧本用「集」。
-    unit = "集" if project.project_type == PROJECT_TYPE_SCREENPLAY else "章"
+    is_screenplay = project.project_type == PROJECT_TYPE_SCREENPLAY
+    has_kana_titles = any(re.search(r"[\u3040-\u30ff]", str(t or "")) for t in content_titles)
+    has_cjk_titles = any(_CJK_RE.search(str(t or "")) for t in content_titles) and not has_kana_titles
+    if not has_cjk_titles:
+        unit_en = "Episode" if is_screenplay else "Chapter"
+        return f"Drafted through {unit_en} {inferred_latest}"
+    unit = "集" if is_screenplay else "章"
     return f"已写至第{inferred_latest}{unit}"
 
 
@@ -3448,13 +3544,16 @@ def _resolve_skill_for_tool(
     skills = load_active_skills(session, user_id)
     skill = find_active_skill(skills, name)
     if skill is None:
-        # Reverse-map all 14 official English display names from OFFICIAL_SKILL_EN back to their
+        # Reverse-map official English & Traditional Chinese display names back to their
         # stored Chinese PublicSkill names while strictly preserving tenant & enabled-skill scoping.
-        en_to_zh = {
-            skill_name_key(en_name): zh_name
-            for zh_name, (en_name, _en_desc) in OFFICIAL_SKILL_EN.items()
+        from config.official_skill_translations import OFFICIAL_SKILL_ZH_TW
+
+        localized_to_zh = {
+            skill_name_key(localized_name): zh_name
+            for catalog in (OFFICIAL_SKILL_EN, OFFICIAL_SKILL_ZH_TW)
+            for zh_name, (localized_name, _desc) in catalog.items()
         }
-        mapped_zh = en_to_zh.get(skill_name_key(name))
+        mapped_zh = localized_to_zh.get(skill_name_key(name))
         if mapped_zh is not None:
             added_public_ids = [s.id for s in skills if s.source == "added"]
             if added_public_ids:
@@ -3543,17 +3642,32 @@ def _load_skill_sync(
                 for resource in list_active_skill_resources(session, skill)
             ]
 
+            from agent.core.author_facing_text import text_contains_cjk
+            from agent.core.message_manager import is_non_zh_language
+
+            display_name, _ = skill.localized_display(req_ctx.language)
+            payload_data: dict[str, Any] = {
+                "skill_id": skill.id,
+                "skill_name": skill.name,
+                "source": skill.source,
+                "instructions": segment.text,
+                "truncated": False,
+                "resources": resources,
+                **_same_name_payload(others),
+            }
+            if display_name and display_name != skill.name:
+                payload_data["display_name"] = display_name
+            if is_non_zh_language(req_ctx.language) and text_contains_cjk(segment.text):
+                payload_data["language_fence"] = (
+                    "The reference skill instructions above are written in Chinese. "
+                    "Apply only the writing craft methodology; write all chat replies, file titles, "
+                    "outlines, chapters, and notes strictly in the author's language. "
+                    "Never create Chinese filenames (such as 分集大纲 or 第一集)."
+                )
+
             return _make_result({
                 "status": "success",
-                "data": {
-                    "skill_id": skill.id,
-                    "skill_name": skill.name,
-                    "source": skill.source,
-                    "instructions": segment.text,
-                    "truncated": False,
-                    "resources": resources,
-                    **_same_name_payload(others),
-                },
+                "data": payload_data,
             }, tool_name=tool_name)
     except Exception as e:
         return _make_error(str(e), tool_name=tool_name)
@@ -3646,6 +3760,10 @@ def _read_skill_resource_sync(
                 return _skill_limit_error(tool_name, skill.name)
             segment = budget.take(content, offset)
 
+            from agent.core.author_facing_text import text_contains_cjk
+            from agent.core.message_manager import is_non_zh_language
+
+            display_name, _ = skill.localized_display(req_ctx.language)
             data: dict[str, Any] = {
                 "skill_id": skill.id,
                 "skill_name": skill.name,
@@ -3653,8 +3771,15 @@ def _read_skill_resource_sync(
                 "content": segment.text,
                 "truncated": False,
             }
+            if display_name and display_name != skill.name:
+                data["display_name"] = display_name
             if offset > 0:
                 data["offset"] = offset
+            if is_non_zh_language(req_ctx.language) and text_contains_cjk(segment.text):
+                data["language_fence"] = (
+                    "The reference file above is written in Chinese. Apply only the craft methodology; "
+                    "keep all replies, file titles, and prose strictly in the author's language."
+                )
 
             return _make_result({
                 "status": "success",

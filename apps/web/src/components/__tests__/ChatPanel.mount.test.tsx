@@ -751,6 +751,46 @@ describe('ChatPanel mount smoke', () => {
     })
   })
 
+  it('skips post-turn getRecentMessages hydration when SSE done already provides assistantMessageId and createdAt', async () => {
+    render(<ChatPanel />)
+
+    await waitFor(() => {
+      expect(vi.mocked(getRecentMessages)).toHaveBeenCalledTimes(1)
+      expect(capturedUseAgentStream.options).not.toBeNull()
+    })
+
+    const options = capturedUseAgentStream.options as {
+      onComplete?: (
+        segments: Array<{ id: string; type: 'content'; content: string }>,
+        meta?: { assistantMessageId?: string; createdAt?: string; sessionId?: string },
+      ) => void
+    }
+
+    await act(async () => {
+      options.onComplete?.(
+        [{ id: 'seg-1', type: 'content', content: '直接完成的回复' }],
+        {
+          assistantMessageId: 'assistant-direct-1',
+          createdAt: '2026-12-06T03:05:00Z',
+          sessionId: 'session-1',
+        },
+      )
+    })
+
+    await waitFor(() => {
+      const calls = mockMessageList.mock.calls
+      const lastProps = calls[calls.length - 1]?.[0] as {
+        messages?: Array<{ backendMessageId?: string; timestamp?: Date; content?: string }>
+      }
+      const msg = lastProps.messages?.find((m) => m.backendMessageId === 'assistant-direct-1')
+      expect(msg).toBeDefined()
+      expect(msg?.timestamp?.toISOString()).toBe('2026-12-06T03:05:00.000Z')
+    })
+
+    // Only the initial mount history load happened — no redundant post-turn hydration call.
+    expect(vi.mocked(getRecentMessages)).toHaveBeenCalledTimes(1)
+  })
+
   it('names the file getting its text in the waiting line, through a refused step and the correction rerun', async () => {
     mockAgentStreamState.isStreaming = true
     render(<ChatPanel />)
@@ -3798,11 +3838,11 @@ describe("ChatPanel starter cards in a work's first chat", () => {
     // Zero duplicate GET /chat/session/project-1/recent calls on initial boot!
     expect(vi.mocked(getRecentMessages)).not.toHaveBeenCalled()
 
-    const expandedHistory = Array.from({ length: 50 }, (_, index) => ({
-      id: index === 49 ? 'boot-msg-1' : `older-msg-${index}`,
+    const expandedHistory = Array.from({ length: 35 }, (_, index) => ({
+      id: `older-msg-${index}`,
       session_id: 'session-boot',
       role: 'user' as const,
-      content: index === 49 ? '从 bootstrap 带来的消息' : `更早的对话消息 ${index}`,
+      content: `更早的对话消息 ${index}`,
       created_at: `2026-11-26T07:${String(index).padStart(2, '0')}:00Z`,
     }))
     vi.mocked(getRecentMessages).mockResolvedValueOnce(expandedHistory as never)
@@ -3811,15 +3851,15 @@ describe("ChatPanel starter cards in a work's first chat", () => {
 
     await waitFor(() => {
       expect(vi.mocked(getRecentMessages)).toHaveBeenCalledTimes(1)
-      expect(vi.mocked(getRecentMessages)).toHaveBeenCalledWith('project-1', 51)
+      expect(vi.mocked(getRecentMessages)).toHaveBeenCalledWith('project-1', 51, { beforeId: 'boot-msg-1' })
     })
     await waitFor(() => {
       const lastProps = mockMessageList.mock.calls.at(-1)?.[0] as { messages?: Array<{ id: string }> }
-      expect(lastProps.messages).toHaveLength(50)
+      expect(lastProps.messages).toHaveLength(36)
       expect(lastProps.messages?.[0]?.id).toBe('older-msg-0')
-      expect(lastProps.messages?.[49]?.id).toBe('boot-msg-1')
+      expect(lastProps.messages?.[35]?.id).toBe('boot-msg-1')
     })
-    // Exactly 50 messages returned (< 51), so button disappears cleanly with no spurious extra page.
+    // Exactly 35 older messages returned (< 36), so button disappears cleanly with no spurious extra page.
     await waitFor(() => {
       expect(screen.queryByTestId('chat-load-earlier-messages')).not.toBeInTheDocument()
     })
@@ -3920,7 +3960,7 @@ describe("ChatPanel starter cards in a work's first chat", () => {
     fireEvent.click(loadEarlierBtn)
 
     await waitFor(() => {
-      expect(vi.mocked(getRecentMessages)).toHaveBeenCalledWith('project-1', 51)
+      expect(vi.mocked(getRecentMessages)).toHaveBeenCalledWith('project-1', 51, { beforeId: 'boot-msg-1' })
     })
 
     // User sends a new message while Load earlier messages is still in flight; startRound runs

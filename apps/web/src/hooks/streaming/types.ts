@@ -107,6 +107,7 @@ export interface MessageSegment {
 
 export interface StreamCompletionMeta {
   assistantMessageId?: string;
+  createdAt?: string;
   sessionId?: string;
   /** Server-confirmed indication that this completed turn committed a file mutation. */
   confirmedFileMutation?: boolean;
@@ -161,6 +162,12 @@ export interface StreamRenderItem {
   transient?: boolean;
   /** Text content for thinking, status, or message items (history_compaction: the handoff summary) */
   content?: string;
+  /** Historical thinking block omitted from initial payload (`include_thinking=false`); full text fetched on expand. */
+  hasContent?: boolean;
+  /** Character count of omitted or trimmed thinking content (`char_count`). */
+  thinkingCharCount?: number;
+  /** 0-based index among thinking_content blocks within the same assistant message. */
+  thinkingBlockIndex?: number;
   /** history_compaction: still summarizing (live only, transient) or done (a persistent marker) */
   compactionState?: "running" | "done";
   /** Context items assembled for the AI request */
@@ -182,6 +189,8 @@ export interface StreamRenderItem {
   /** Stop with a file still waiting for its text: titles of files left unfinished / removed again */
   unfinishedFiles?: string[];
   rolledBackFiles?: string[];
+  /** Whether this round actually saved/modified project files (false when 0 writes happened) */
+  savedFiles?: boolean;
   /** Number of iterations actually used */
   iterationsUsed?: number;
   /** Reason for stopping or completing the workflow */
@@ -377,6 +386,8 @@ export interface UseChatStreamingDependencies {
    * project so the header shows the new name.
    */
   onProjectRenamed?: (projectId: string) => void;
+  /** Returns whether `fileId` already exists in the currently known project file tree. */
+  isFileInKnownTree?: (fileId: string) => boolean;
   /** Translation function for stream status text */
   t: (key: string, options?: Record<string, unknown>) => string;
 }

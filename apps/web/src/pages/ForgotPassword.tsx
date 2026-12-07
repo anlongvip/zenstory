@@ -1,14 +1,13 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
-import { Eye, EyeOff } from "lucide-react";
-import { LogoMark } from "../components/Logo";
 import { AlertCircle, Mail } from "../components/icons";
-import { PublicHeader } from "../components/PublicHeader";
 import { Button } from "../components/ui/Button";
+import { AuthPageShell, PasswordInput } from "../components/auth/AuthPageShell";
 import { authConfig } from "../config/auth";
-import { SUPPORT_EMAIL, SUPPORT_MAILTO } from "../config/support";
+import { SUPPORT_EMAIL } from "../config/support";
 import { isPasswordResetUnavailable, passwordResetApi } from "../lib/passwordResetApi";
+import { getLocale } from "../lib/i18n-helpers";
 import { toast } from "../lib/toast";
 
 const RESEND_COOLDOWN_SECONDS = 60;
@@ -17,7 +16,7 @@ const MAX_PASSWORD_BYTES = 72;
 type Step = "email" | "code" | "unavailable";
 
 export default function ForgotPassword() {
-  const { t, i18n } = useTranslation(["auth"]);
+  const { t } = useTranslation(["auth"]);
   const navigate = useNavigate();
   const location = useLocation();
   const [step, setStep] = useState<Step>("email");
@@ -28,8 +27,6 @@ export default function ForgotPassword() {
   const [code, setCode] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
-  const [showNewPassword, setShowNewPassword] = useState(false);
-  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [cooldown, setCooldown] = useState(0);
@@ -53,8 +50,9 @@ export default function ForgotPassword() {
     return <Navigate to="/login" replace />;
   }
 
+  const supportEmail = t("auth:forgotPassword.supportEmail", SUPPORT_EMAIL);
   const trimmedEmail = email.trim();
-  const language = i18n?.language?.toLowerCase().startsWith("en") ? "en" : "zh";
+  const language = getLocale();
 
   const run = async (operation: () => Promise<void>, fallbackMessage: string) => {
     if (inFlightRef.current) return;
@@ -139,30 +137,25 @@ export default function ForgotPassword() {
     step === "unavailable"
       ? t("auth:forgotPassword.unavailableSubtitle", "暂时没法在线重设密码，发邮件给我们就好")
       : step === "code"
-        ? t("auth:forgotPassword.codeSentHint", "如果这个邮箱注册过 ZhiMo Story，验证码已经发出，10 分钟内有效。")
+        ? t("auth:forgotPassword.codeSentHint", "如果这个邮箱注册过 ZenStory，验证码已经发出，10 分钟内有效。")
         : t("auth:forgotPassword.subtitle", "输入注册时用的邮箱，我们会发一个验证码给你");
 
   return (
-    <div className="min-h-screen bg-[hsl(var(--bg-primary))] flex flex-col">
-      <PublicHeader variant="auth" maxWidth="max-w-6xl" />
-
-      <div className="flex-1 flex items-center justify-center p-4 sm:p-6">
-        <div className="w-full max-w-md">
-          <div className="text-center mb-8 sm:mb-10">
-            <div className="inline-flex items-center gap-2.5 mb-4">
-              <div className="w-12 h-12 rounded-xl bg-[hsl(var(--primary))] flex items-center justify-center shadow-lg">
-                <LogoMark className="w-7 h-7 text-[hsl(var(--primary-foreground))]" />
-              </div>
-            </div>
-            <h1 className="text-2xl font-bold text-[hsl(var(--text-primary))] mb-2">
-              {t("auth:forgotPassword.title", "找回密码")}
-            </h1>
-            <p className="text-[hsl(var(--text-secondary))] text-sm break-words" data-testid="forgot-password-subtitle">
-              {subtitle}
-            </p>
-          </div>
-
-          <div className="bg-[hsl(var(--bg-secondary))] rounded-2xl p-6 sm:p-8 shadow-lg border border-[hsl(var(--border-color))]">
+    <AuthPageShell
+      title={t("auth:forgotPassword.title", "找回密码")}
+      subtitle={subtitle}
+      subtitleTestId="forgot-password-subtitle"
+      footer={
+        step !== "unavailable" ? (
+          <p className="mt-6 text-center text-xs text-[hsl(var(--text-tertiary))]">
+            {t("auth:forgotPassword.noEmailPrefix", "收不到邮件？发邮件给")}{" "}
+            <a href={`mailto:${supportEmail}`} className="underline hover:text-[hsl(var(--text-secondary))] transition-colors">
+              {supportEmail}
+            </a>
+          </p>
+        ) : undefined
+      }
+    >
             {error && (
               <div
                 key={error}
@@ -256,72 +249,38 @@ export default function ForgotPassword() {
                 </div>
 
                 <div className="mb-4">
-                  <label
-                    htmlFor="reset-new-password"
-                    className="block text-[hsl(var(--text-secondary))] text-sm font-medium mb-2"
-                  >
+                  <label htmlFor="reset-new-password" className="block text-[hsl(var(--text-secondary))] text-sm font-medium mb-2">
                     {t("auth:forgotPassword.newPasswordLabel", "新密码")}
                   </label>
-                  <div className="relative">
-                    <input
-                      id="reset-new-password"
-                      type={showNewPassword ? "text" : "password"}
-                      value={newPassword}
-                      onChange={(event) => {
-                        setNewPassword(event.target.value);
-                        if (error) setError("");
-                      }}
-                      className="input min-h-11 pr-11"
-                      placeholder={t("auth:forgotPassword.newPasswordPlaceholder", "至少 6 个字符")}
-                      autoComplete="new-password"
-                      minLength={6}
-                      disabled={loading}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowNewPassword((prev) => !prev)}
-                      disabled={loading}
-                      aria-label={showNewPassword ? t("auth:register.hidePassword") : t("auth:register.showPassword")}
-                      aria-pressed={showNewPassword}
-                      className="absolute right-0 top-1/2 -translate-y-1/2 min-h-11 min-w-11 flex items-center justify-center rounded-xl text-[hsl(var(--text-secondary))] hover:text-[hsl(var(--text-primary))] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--accent-primary)/0.6)]"
-                    >
-                      {showNewPassword ? <EyeOff className="w-4 h-4" aria-hidden="true" /> : <Eye className="w-4 h-4" aria-hidden="true" />}
-                    </button>
-                  </div>
+                  <PasswordInput
+                    id="reset-new-password"
+                    value={newPassword}
+                    onChange={(event) => {
+                      setNewPassword(event.target.value);
+                      if (error) setError("");
+                    }}
+                    placeholder={t("auth:forgotPassword.newPasswordPlaceholder", "至少 6 个字符")}
+                    autoComplete="new-password"
+                    minLength={6}
+                    disabled={loading}
+                  />
                 </div>
 
                 <div className="mb-6">
-                  <label
-                    htmlFor="reset-confirm-password"
-                    className="block text-[hsl(var(--text-secondary))] text-sm font-medium mb-2"
-                  >
+                  <label htmlFor="reset-confirm-password" className="block text-[hsl(var(--text-secondary))] text-sm font-medium mb-2">
                     {t("auth:forgotPassword.confirmPasswordLabel", "确认新密码")}
                   </label>
-                  <div className="relative">
-                    <input
-                      id="reset-confirm-password"
-                      type={showConfirmPassword ? "text" : "password"}
-                      value={confirmPassword}
-                      onChange={(event) => {
-                        setConfirmPassword(event.target.value);
-                        if (error) setError("");
-                      }}
-                      className="input min-h-11 pr-11"
-                      placeholder={t("auth:forgotPassword.confirmPasswordPlaceholder", "再输入一次新密码")}
-                      autoComplete="new-password"
-                      disabled={loading}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowConfirmPassword((prev) => !prev)}
-                      disabled={loading}
-                      aria-label={showConfirmPassword ? t("auth:register.hidePassword") : t("auth:register.showPassword")}
-                      aria-pressed={showConfirmPassword}
-                      className="absolute right-0 top-1/2 -translate-y-1/2 min-h-11 min-w-11 flex items-center justify-center rounded-xl text-[hsl(var(--text-secondary))] hover:text-[hsl(var(--text-primary))] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--accent-primary)/0.6)]"
-                    >
-                      {showConfirmPassword ? <EyeOff className="w-4 h-4" aria-hidden="true" /> : <Eye className="w-4 h-4" aria-hidden="true" />}
-                    </button>
-                  </div>
+                  <PasswordInput
+                    id="reset-confirm-password"
+                    value={confirmPassword}
+                    onChange={(event) => {
+                      setConfirmPassword(event.target.value);
+                      if (error) setError("");
+                    }}
+                    placeholder={t("auth:forgotPassword.confirmPasswordPlaceholder", "再输入一次新密码")}
+                    autoComplete="new-password"
+                    disabled={loading}
+                  />
                 </div>
 
                 <Button
@@ -367,7 +326,7 @@ export default function ForgotPassword() {
                 </div>
 
                 <a
-                  href={SUPPORT_MAILTO}
+                  href={`mailto:${supportEmail}`}
                   className="inline-flex min-h-[48px] w-full items-center justify-center rounded-xl border border-transparent bg-[hsl(var(--primary))] px-6 py-3 text-base font-medium text-[hsl(var(--primary-foreground))] transition-colors hover:bg-[hsl(var(--primary-hover))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--accent-light))] focus-visible:ring-offset-2 focus-visible:ring-offset-[hsl(var(--bg-secondary))]"
                 >
                   {t("auth:forgotPassword.contactSupportAction", "发送邮件")}
@@ -383,21 +342,6 @@ export default function ForgotPassword() {
                 {t("auth:login.backToLogin", "返回登录")}
               </Link>
             </div>
-          </div>
-
-          {step !== "unavailable" && (
-            <p className="mt-6 text-center text-xs text-[hsl(var(--text-tertiary))]">
-              {t("auth:forgotPassword.noEmailPrefix", "收不到邮件？发邮件给")}{" "}
-              <a
-                href={SUPPORT_MAILTO}
-                className="underline hover:text-[hsl(var(--text-secondary))] transition-colors"
-              >
-                {SUPPORT_EMAIL}
-              </a>
-            </p>
-          )}
-        </div>
-      </div>
-    </div>
+    </AuthPageShell>
   );
 }

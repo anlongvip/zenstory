@@ -5,7 +5,6 @@ Provides REST endpoints for managing file version history.
 """
 
 
-import contextlib
 from datetime import datetime
 from typing import Literal, cast
 
@@ -141,6 +140,7 @@ class RollbackResponse(BaseModel):
     version_quota_exceeded: bool
     # 这次撤销对应的聊天修改卡已标成已撤销（请求带了卡片 id 且锚点一致时）。
     undo_recorded: bool = False
+    revision: int | None = None
 
 
 class RollbackRequest(BaseModel):
@@ -283,23 +283,16 @@ def create_file_version(
         # 绕过配额闸门（闸门只拦 user）和配额计数（计数只数 user 行），
         # file_versions_per_file 会彻底失效。change_source 与 quota_source
         # 一起钉死成 user，闸门与计数口径才是同一个集合。
-        from database import is_postgres
-        from utils.file_write_lock import file_write_lock
-
-        lock_ctx = (
-            contextlib.nullcontext() if is_postgres else file_write_lock(file_id)
+        version = service.create_version(
+            session=session,
+            file_id=file_id,
+            new_content=request.content,
+            change_type=request.change_type,
+            change_source=CHANGE_SOURCE_USER,
+            change_summary=request.change_summary,
+            user_id=current_user.id,
+            quota_source=CHANGE_SOURCE_USER,
         )
-        with lock_ctx:
-            version = service.create_version(
-                session=session,
-                file_id=file_id,
-                new_content=request.content,
-                change_type=request.change_type,
-                change_source=CHANGE_SOURCE_USER,
-                change_summary=request.change_summary,
-                user_id=current_user.id,
-                quota_source=CHANGE_SOURCE_USER,
-            )
 
         log_with_context(
             logger,
@@ -522,6 +515,7 @@ def rollback_to_version(
             snapshot_created=new_version is not None,
             version_quota_exceeded=version_quota_exceeded,
             undo_recorded=undo_recorded,
+            revision=updated_file.revision,
         )
     except APIException:
         session.rollback()

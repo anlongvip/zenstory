@@ -13,9 +13,6 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-import chardet
-import cn2an
-
 UTF8_BOM = b"\xef\xbb\xbf"
 UTF16_LE_BOM = b"\xff\xfe"
 UTF16_BE_BOM = b"\xfe\xff"
@@ -99,7 +96,7 @@ _VOLUME_PREFIX = rf"(?:第{_NUM}[卷部集篇]|卷{_NUM})"
 # "第一回合" is body text, not a heading.
 _CHINESE_CHAPTER_RE = re.compile(
     rf"^(?:{_VOLUME_PREFIX}[^第]{{0,20}}?\s*)?"
-    rf"([【《「『\[])?第({_NUM})(?:[章节節]|回(?!合))([】》」』\]])?"
+    rf"([【《「『\[])?第({_NUM})(?:[章节節话話場场巻]|回(?!合))([】》」』\]])?"
     r"\s*[:：、.．]?\s*(.*)$"
 )
 # A volume line without a chapter on it ("第一卷 风起云涌") separates
@@ -114,11 +111,17 @@ _ENGLISH_NUMBER_WORDS = {
     "twenty": 20,
 }
 _ROMAN_RE = r"[ivxlcdm]+"
+_MULTILINGUAL_CHAPTER_HEADING_ALT = (
+    r"chapter|episode|bab|bagian|cap[íi]tulo|epis[óo]dio|capitolo|kapitel"
+    r"|chương|chuong|t[ậa]p|глава|эпизод|серия|chapitre|[ée]pisode|rozdzia[łl]"
+    r"|الفصل|فصل|الحلقة|حلقة|অধ্যায়|পর্ব|باب|قسط"
+)
 _ENGLISH_CHAPTER_RE = re.compile(
-    rf"^chapter\s+(\d{{1,4}}|{_ROMAN_RE}|{'|'.join(_ENGLISH_NUMBER_WORDS)})\b"
+    rf"^(?:{_MULTILINGUAL_CHAPTER_HEADING_ALT})\s+([\d٠-٩۰-۹০-৯]{{1,4}}|{_ROMAN_RE}|{'|'.join(_ENGLISH_NUMBER_WORDS)})\b"
     r"\s*[:：.\-—]?\s*(.*)$",
     re.IGNORECASE,
 )
+_KOREAN_CHAPTER_RE = re.compile(r"^제?\s*(\d{1,4})\s*[장화회]\s*[:：.\-—]?\s*(.*)$")
 # "12. 标题" / "12、标题". The title must not start with a digit so that
 # "3.5亿年前" or "2023.10.01 晴" stay body text.
 _NUMBERED_RE = re.compile(r"^(\d{1,4})[.、．]\s*([^\d.．].*)?$")
@@ -130,7 +133,10 @@ _SPECIAL_RE = re.compile(
     r"(?:$|(?=[\s:：·\-—篇零一二三四五六七八九十0-9]))\s*[:：·\-—]?\s*(.*)$"
 )
 
-_FULLWIDTH_DIGITS = str.maketrans("０１２３４５６７８９", "0123456789")
+_FULLWIDTH_DIGITS = str.maketrans(
+    "０１２３４５６７８９٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸৯০১২৩৪৫৬৭৮৯",
+    "0123456789012345678901234567890123456789",
+)
 _TRADITIONAL_NUMERALS = str.maketrans({"兩": "两", "萬": "万"})
 
 
@@ -164,6 +170,8 @@ def decode_novel_bytes(data: bytes) -> tuple[str, str]:
             return data.decode("utf-16"), "utf-16"
         except UnicodeDecodeError as exc:
             raise NovelDecodeError("invalid utf-16 content") from exc
+
+    import chardet
 
     candidates: list[str] = []
     detected = chardet.detect(data[:ENCODING_DETECTION_SAMPLE_SIZE])
@@ -201,6 +209,8 @@ def chinese_num_to_int(token: str) -> int | None:
         return None
     if normalized.isdigit():
         return int(normalized)
+    import cn2an
+
     try:
         return int(cn2an.cn2an(normalized, "smart"))
     except Exception:
@@ -306,7 +316,11 @@ def _parse_heading(line: str) -> _Heading | None:
 
     match = _ENGLISH_CHAPTER_RE.match(candidate)
     if match:
-        return _Heading(_english_number(match.group(1)), match.group(2).strip())
+        return _Heading(_english_number(match.group(1).translate(_FULLWIDTH_DIGITS)), match.group(2).strip())
+
+    match = _KOREAN_CHAPTER_RE.match(candidate)
+    if match:
+        return _Heading(int(match.group(1)), match.group(2).strip())
 
     match = _NUMBERED_RE.match(candidate)
     if match:

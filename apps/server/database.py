@@ -1,6 +1,8 @@
 import logging
 import os
+import re
 from collections.abc import Generator
+from contextlib import contextmanager
 
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
@@ -11,83 +13,75 @@ from utils.logger import get_logger, log_with_context
 
 logger = get_logger(__name__)
 
-# Database URL configuration
-# Supports both SQLite (development) and PostgreSQL (production)
+# Database URL configuration — PostgreSQL is the sole supported database engine.
 DATABASE_URL: str | None = os.getenv("DATABASE_URL")
+if not DATABASE_URL or not DATABASE_URL.startswith("postgresql"):
+    raise RuntimeError(
+        "PostgreSQL DATABASE_URL is required (SQLite is no longer supported). "
+        "Configure DATABASE_URL=postgresql://..."
+    )
 
-# Determine if using PostgreSQL or SQLite
-is_postgres = bool(DATABASE_URL and DATABASE_URL.startswith("postgresql"))
+# Kept as a module constant for compatibility with callers transitioning off dialect branching.
+is_postgres: bool = True
 
 # Log database configuration
 log_with_context(
     logger,
     logging.INFO,
     "Database configuration loaded",
-    database_type="PostgreSQL" if is_postgres else "SQLite",
-    database_url="***" if DATABASE_URL else "Using default SQLite",
+    database_type="PostgreSQL",
+    database_url="***",
 )
+
+def _parse_pool_int(env_name: str, default: int, *, minimum: int) -> int:
+    """Parse an integer connection-pool setting from env with safe lower-bound clamping."""
+    raw = os.getenv(env_name)
+    if raw is None or not raw.strip():
+        return max(minimum, default)
+    try:
+        parsed = int(raw.strip())
+    except ValueError:
+        return max(minimum, default)
+    return max(minimum, parsed)
+
 
 # 同步与异步 PostgreSQL engine 共用的连接池参数。pool_pre_ping：PG 重启、
 # 故障切换或网络设备清掉闲置 TCP 后，池里的死连接会在借出前被探测并替换，
-# 而不是让拿到它的请求直接 OperationalError。SQLite 分支早已开启。
+# 而不是让拿到它的请求直接 OperationalError。
 POSTGRES_POOL_OPTIONS: dict[str, int | bool] = {
-    "pool_size": 10,
-    "max_overflow": 20,
+    "pool_size": _parse_pool_int("DB_POOL_SIZE", 10, minimum=1),
+    "max_overflow": _parse_pool_int("DB_MAX_OVERFLOW", 20, minimum=0),
     "pool_timeout": 30,
     "pool_recycle": 1800,
     "pool_pre_ping": True,
 }
 
-if is_postgres:
-    # PostgreSQL connection (Railway production)
-    # Convert postgresql:// to postgresql+asyncpg:// for async support
-    assert DATABASE_URL is not None  # For type checker
-    if DATABASE_URL.startswith("postgresql://"):
-        DATABASE_URL = DATABASE_URL.replace("postgresql://", "postgresql+asyncpg://", 1)
-    async_engine: AsyncEngine | None = create_async_engine(
-        DATABASE_URL,
-        echo=False,
-        connect_args={"server_settings": {"timezone": "UTC"}},
-        **POSTGRES_POOL_OPTIONS,
-    )
-    AsyncSessionLocal: async_sessionmaker[AsyncSession] | None = async_sessionmaker(
-        async_engine, class_=AsyncSession, expire_on_commit=False
-    )
-    # For sync mode in PostgreSQL, use psycopg3 (psycopg) driver
-    sync_url = DATABASE_URL.replace("postgresql+asyncpg://", "postgresql+psycopg://", 1)
-    existing_options = make_url(sync_url).query.get("options", "")
-    if isinstance(existing_options, tuple):
-        existing_options = " ".join(existing_options)
-    sync_options = " ".join(part for part in (existing_options.strip(), "-c timezone=UTC") if part)
-    sync_engine = create_engine(
-        sync_url,
-        connect_args={"options": sync_options},
-        **POSTGRES_POOL_OPTIONS,
-    )
-else:
-    # SQLite connection (local development)
-    if not DATABASE_URL:
-        DATABASE_URL = "sqlite:///./zenstory.db"
-    # Add timeout and enable WAL mode for better concurrency
-    sync_engine = create_engine(
-        DATABASE_URL,
-        connect_args={
-            "check_same_thread": False,
-            "timeout": 30,  # Wait up to 30 seconds for lock
-        },
-        pool_pre_ping=True,
-    )
-    # Enable WAL mode for better concurrent access
-    from sqlalchemy import event
-    @event.listens_for(sync_engine, "connect")
-    def set_sqlite_pragma(dbapi_connection, _connection_record):
-        cursor = dbapi_connection.cursor()
-        cursor.execute("PRAGMA journal_mode=WAL")
-        cursor.execute("PRAGMA busy_timeout=30000")  # 30 seconds
-        cursor.close()
+# Convert postgresql:// (or postgresql+psycopg://) to postgresql+asyncpg:// for startup DDL.
+if DATABASE_URL.startswith("postgresql://"):
+    DATABASE_URL = DATABASE_URL.replace("postgresql://", "postgresql+asyncpg://", 1)
+elif DATABASE_URL.startswith("postgresql+psycopg://"):
+    DATABASE_URL = DATABASE_URL.replace("postgresql+psycopg://", "postgresql+asyncpg://", 1)
 
-    async_engine = None
-    AsyncSessionLocal = None
+async_engine: AsyncEngine | None = create_async_engine(
+    DATABASE_URL,
+    echo=False,
+    connect_args={"server_settings": {"timezone": "UTC"}},
+    **POSTGRES_POOL_OPTIONS,
+)
+AsyncSessionLocal: async_sessionmaker[AsyncSession] | None = async_sessionmaker(
+    async_engine, class_=AsyncSession, expire_on_commit=False
+)
+# Runtime requests use psycopg3 (psycopg) sync engine with UTC session timezone.
+sync_url = DATABASE_URL.replace("postgresql+asyncpg://", "postgresql+psycopg://", 1)
+existing_options = make_url(sync_url).query.get("options", "")
+if isinstance(existing_options, tuple):
+    existing_options = " ".join(existing_options)
+sync_options = " ".join(part for part in (existing_options.strip(), "-c timezone=UTC") if part)
+sync_engine = create_engine(
+    sync_url,
+    connect_args={"options": sync_options},
+    **POSTGRES_POOL_OPTIONS,
+)
 
 
 COMMON_PERFORMANCE_INDEX_SQL: tuple[str, ...] = (
@@ -161,75 +155,201 @@ POSTGRES_PERFORMANCE_INDEX_SQL: tuple[str, ...] = (
         "CREATE INDEX IF NOT EXISTS ix_snapshot_project_file_created_at_desc "
         "ON snapshot (project_id, file_id, created_at DESC)"
     ),
+    # Index-Only Scan for AI draft survival, author-edit checks, and version lookups
+    (
+        "CREATE INDEX IF NOT EXISTS ix_file_version_file_ver_meta "
+        "ON file_version (file_id, version_number) "
+        "INCLUDE (change_source, change_type, word_count)"
+    ),
+    # Index-Only Scan for admin UX output metrics & W1 writer retention
+    (
+        "CREATE INDEX IF NOT EXISTS ix_file_version_created_file_ver "
+        "ON file_version (created_at, file_id) "
+        "INCLUDE (version_number, word_count)"
+    ),
+    # Index-Only Scan for admin growth, usage, and UX dashboards
+    (
+        "CREATE INDEX IF NOT EXISTS ix_llm_usage_event_occurred_active "
+        "ON llm_usage_event (occurred_at, user_id) "
+        "INCLUDE (source, cache_hit_tokens, cache_miss_tokens, output_tokens) "
+        "WHERE is_backfilled = false"
+    ),
+    # Bootstrap initial-file lookup & project list latest-edit timestamp without sort
+    (
+        "CREATE INDEX IF NOT EXISTS ix_file_project_updated_active "
+        "ON file (project_id, updated_at DESC, created_at DESC, id DESC) "
+        "WHERE is_deleted = false AND file_type <> 'folder'"
+    ),
+    # Zero-heap anti-join for chat_message_ux_summary backfill check
+    (
+        "CREATE INDEX IF NOT EXISTS ix_chat_message_role_created_cov "
+        "ON chat_message (role, created_at) "
+        "INCLUDE (id, session_id)"
+    ),
+    # Public skill marketplace pagination & official skill listing
+    (
+        "CREATE INDEX IF NOT EXISTS ix_public_skill_status_source_rank "
+        "ON public_skill (status, source, add_count DESC, created_at DESC)"
+    ),
+    # Growth & acquisition cohort-paid EXISTS semi-joins
+    (
+        "CREATE INDEX IF NOT EXISTS ix_payment_order_user_status_paid "
+        "ON payment_order (user_id, paid_at) "
+        "WHERE status = 'paid' AND paid_at IS NOT NULL"
+    ),
 )
+
+_CREATE_INDEX_PREFIX_RE = re.compile(
+    r"^\s*CREATE\s+(UNIQUE\s+)?INDEX\s+(?!CONCURRENTLY\b)",
+    re.IGNORECASE,
+)
+_INDEX_NAME_RE = re.compile(
+    r"^\s*CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?([A-Za-z_][A-Za-z0-9_]*)\b",
+    re.IGNORECASE,
+)
+
+
+def _to_concurrent_postgres_index_sql(sql: str) -> str:
+    """Convert ``CREATE [UNIQUE] INDEX`` into ``CREATE [UNIQUE] INDEX CONCURRENTLY``."""
+    return _CREATE_INDEX_PREFIX_RE.sub(
+        lambda m: f"CREATE {m.group(1) or ''}INDEX CONCURRENTLY ",
+        sql,
+        count=1,
+    )
+
+
+def _extract_index_name(sql: str) -> str | None:
+    match = _INDEX_NAME_RE.match(sql)
+    return match.group(1).lower() if match else None
+
+
+async def _load_postgres_index_states(conn) -> tuple[set[str], set[str]]:
+    """Return ``(valid_index_names, invalid_index_names)`` in ``current_schema()``."""
+    rows = (
+        await conn.execute(
+            text(
+                "SELECT c.relname, i.indisvalid "
+                "FROM pg_class c "
+                "JOIN pg_index i ON i.indexrelid = c.oid "
+                "WHERE c.relnamespace = current_schema()::regnamespace"
+            )
+        )
+    ).all()
+    valid: set[str] = set()
+    invalid: set[str] = set()
+    for relname, is_valid in rows:
+        if is_valid:
+            valid.add(relname)
+        else:
+            invalid.add(relname)
+    return valid, invalid
+
+
+async def _drop_invalid_postgres_index_best_effort(conn, index_name: str) -> None:
+    """Drop an ``INVALID`` index left behind by an interrupted concurrent build."""
+    try:
+        is_invalid = (
+            await conn.execute(
+                text(
+                    "SELECT 1 FROM pg_class c "
+                    "JOIN pg_index i ON i.indexrelid = c.oid "
+                    "WHERE c.relname = :name "
+                    "AND c.relnamespace = current_schema()::regnamespace "
+                    "AND NOT i.indisvalid"
+                ),
+                {"name": index_name},
+            )
+        ).first()
+        if is_invalid:
+            await conn.execute(text(f"DROP INDEX CONCURRENTLY IF EXISTS {index_name}"))
+    except Exception:
+        # Next startup retries cleanup once the blocking transaction finishes.
+        pass
 
 
 # Startup DDL never waits unboundedly behind a held table lock: a waiting statement also queues every
 # later write to that table and keeps startup from reaching the healthcheck (2026-10-20).
 # - New tables (create_all) lock the tables they reference: wait a while, then fail startup fast.
-# - Optional indexes: give up quickly and skip; the next start creates them.
+# - Optional indexes: run outside any transaction with CREATE INDEX CONCURRENTLY so they never hold
+#   SHARE write locks across production tables; give up quickly and skip on timeout so the next start
+#   cleans up any INVALID stub and retries.
 STARTUP_SCHEMA_LOCK_TIMEOUT_MS = 30000
 STARTUP_INDEX_LOCK_TIMEOUT_MS = 3000
 
 
 async def init_db():
-    """Initialize database tables."""
+    """Initialize PostgreSQL database tables and concurrent performance indexes."""
     log_with_context(
         logger,
         logging.INFO,
         "Initializing database",
-        database_type="PostgreSQL" if is_postgres else "SQLite",
+        database_type="PostgreSQL",
     )
 
     try:
-        if is_postgres and async_engine:
-            async with async_engine.begin() as conn:
-                await conn.execute(
-                    text(f"SET LOCAL lock_timeout = '{int(STARTUP_SCHEMA_LOCK_TIMEOUT_MS)}ms'")
-                )
-                await conn.run_sync(SQLModel.metadata.create_all)
-                await conn.execute(
-                    text(f"SET LOCAL lock_timeout = '{int(STARTUP_INDEX_LOCK_TIMEOUT_MS)}ms'")
-                )
-                for sql in (*COMMON_PERFORMANCE_INDEX_SQL, *POSTGRES_PERFORMANCE_INDEX_SQL):
-                    try:
-                        async with conn.begin_nested():
-                            await conn.execute(text(sql))
-                    except Exception as index_error:
-                        log_with_context(
-                            logger,
-                            logging.WARNING,
-                            "Skipped creating performance index",
-                            sql=sql,
-                            error=str(index_error),
-                            error_type=type(index_error).__name__,
-                        )
-            log_with_context(
-                logger,
-                logging.INFO,
-                "PostgreSQL database initialized successfully",
+        assert async_engine is not None
+        async with async_engine.begin() as conn:
+            await conn.execute(
+                text(f"SET LOCAL lock_timeout = '{int(STARTUP_SCHEMA_LOCK_TIMEOUT_MS)}ms'")
             )
-        else:
-            SQLModel.metadata.create_all(sync_engine)
-            with sync_engine.begin() as conn:
-                for sql in COMMON_PERFORMANCE_INDEX_SQL:
+            await conn.run_sync(SQLModel.metadata.create_all)
+
+        all_index_sql = (*COMMON_PERFORMANCE_INDEX_SQL, *POSTGRES_PERFORMANCE_INDEX_SQL)
+        if all_index_sql:
+            async with async_engine.connect() as raw_conn:
+                autocommit_conn = await raw_conn.execution_options(
+                    isolation_level="AUTOCOMMIT"
+                )
+                await autocommit_conn.execute(
+                    text(f"SET lock_timeout = '{int(STARTUP_INDEX_LOCK_TIMEOUT_MS)}ms'")
+                )
+                try:
                     try:
-                        conn.execute(text(sql))
-                    except Exception as index_error:
-                        log_with_context(
-                            logger,
-                            logging.WARNING,
-                            "Skipped creating performance index",
-                            sql=sql,
-                            error=str(index_error),
-                            error_type=type(index_error).__name__,
+                        valid_indexes, invalid_indexes = await _load_postgres_index_states(
+                            autocommit_conn
                         )
-            log_with_context(
-                logger,
-                logging.INFO,
-                "SQLite database initialized successfully",
-                db_file=DATABASE_URL or "./zenstory.db",
-            )
+                    except Exception:
+                        valid_indexes, invalid_indexes = set(), set()
+
+                    for sql in all_index_sql:
+                        index_name = _extract_index_name(sql)
+                        if index_name and index_name in valid_indexes:
+                            continue
+                        concurrent_sql = _to_concurrent_postgres_index_sql(sql)
+                        try:
+                            if index_name and index_name in invalid_indexes:
+                                await autocommit_conn.execute(
+                                    text(f"DROP INDEX CONCURRENTLY IF EXISTS {index_name}")
+                                )
+                                invalid_indexes.discard(index_name)
+                            await autocommit_conn.execute(text(concurrent_sql))
+                            if index_name:
+                                valid_indexes.add(index_name)
+                        except Exception as index_error:
+                            log_with_context(
+                                logger,
+                                logging.WARNING,
+                                "Skipped creating performance index",
+                                sql=concurrent_sql,
+                                error=str(index_error),
+                                error_type=type(index_error).__name__,
+                            )
+                            if index_name:
+                                await _drop_invalid_postgres_index_best_effort(
+                                    autocommit_conn, index_name
+                                )
+                finally:
+                    try:
+                        await autocommit_conn.execute(text("RESET lock_timeout"))
+                    except Exception:
+                        # Discard the connection rather than leaking lock_timeout into the
+                        # pool or crashing startup after optional index DDL dropped.
+                        await autocommit_conn.invalidate()
+        log_with_context(
+            logger,
+            logging.INFO,
+            "PostgreSQL database initialized successfully",
+        )
     except Exception as e:
         log_with_context(
             logger,
@@ -255,7 +375,14 @@ async def dispose_async_engine() -> None:
 
 
 def get_session() -> Generator[Session, None, None]:
-    """Get database session (sync for both SQLite and PostgreSQL)."""
+    """Get a sync PostgreSQL database session for FastAPI sync routes."""
+    with Session(sync_engine) as session:
+        yield session
+
+
+@contextmanager
+def session_scope() -> Generator[Session, None, None]:
+    """Short-lived sync PostgreSQL session context manager for offloaded worker steps."""
     with Session(sync_engine) as session:
         yield session
 

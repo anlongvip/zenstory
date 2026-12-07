@@ -17,14 +17,13 @@ from collections.abc import Callable, Mapping
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import func
-from sqlalchemy.orm import SessionTransaction
+from sqlalchemy import and_, func, literal, or_, tuple_
+from sqlalchemy.orm import SessionTransaction, defer
 from sqlmodel import Session, col, select
 
 from config.datetime_utils import advance_timestamp, normalize_datetime_to_utc, utcnow
 from models import File, Project
 from models.file_model import FILE_TYPE_FOLDER
-from utils.file_write_lock import file_write_lock
 from utils.title_sequence import (
     MAX_FILE_ORDER as MAX_FILE_ORDER,
 )
@@ -53,35 +52,23 @@ __all__ = [
 
 
 def begin_file_creation_savepoint(session: Session) -> SessionTransaction:
-    """Keep canonical-folder repair inside the caller's real transaction.
-
-    Legacy sqlite3 does not BEGIN for reads or SAVEPOINT. Releasing a first-write
-    savepoint would therefore commit the folder before the enclosing creation.
-    Do not change the engine's global transaction policy or restart an existing
-    transaction; PostgreSQL uses the normal Session savepoint unchanged.
-    """
-    if session.get_bind().dialect.name == "sqlite":
-        connection = session.connection()
-        if not connection.connection.driver_connection.in_transaction:
-            connection.exec_driver_sql("BEGIN")
+    """Keep canonical-folder repair inside the caller's PostgreSQL transaction savepoint."""
     return session.begin_nested()
 
 
 def lock_project_for_files(
     session: Session, project_id: str, *, exclusive: bool = False
 ) -> Project | None:
-    """Hold the file-tree gate until the caller ends its transaction.
+    """Hold the PostgreSQL file-tree row gate until the caller ends its transaction.
 
     Creators/reorder share this gate; graph/deletion writers exclude them but
     remain compatible with ordinary version writers' FK KEY SHARE.
-    Acquire before validation or mutations. This does not provide a SQLite
-    cross-process project lock, nor replace the caller's authorization checks.
     """
-    from database import is_postgres
-
-    query = select(Project).where(Project.id == project_id)
-    if is_postgres:
-        query = query.with_for_update(read=not exclusive, key_share=exclusive)
+    query = (
+        select(Project)
+        .where(Project.id == project_id)
+        .with_for_update(read=not exclusive, key_share=exclusive)
+    )
     return session.exec(query.execution_options(populate_existing=True)).first()
 
 
@@ -93,8 +80,6 @@ def load_live_subtree_postorder(session: Session, root: File) -> list[File]:
     through active same-project children. UNION deduplicates IDs to terminate
     legacy cycles; the explicit DFS returns stable child-ID postorder once each.
     """
-    from database import is_postgres
-
     subtree = select(File.id).where(
         File.id == root.id, File.project_id == root.project_id,
     ).cte("live_subtree", recursive=True)
@@ -103,9 +88,13 @@ def load_live_subtree_postorder(session: Session, root: File) -> list[File]:
             File.project_id == root.project_id, File.is_deleted.is_(False),
         )
     )
-    query = select(File).join(subtree, File.id == subtree.c.id).order_by(File.id)
-    if is_postgres:
-        query = query.with_for_update(key_share=True, of=File)
+    query = (
+        select(File)
+        .options(defer(File.content))
+        .join(subtree, File.id == subtree.c.id)
+        .order_by(File.id)
+        .with_for_update(key_share=True, of=File)
+    )
     rows = session.exec(query.execution_options(populate_existing=True)).all()
 
     by_id = {row.id: row for row in rows}
@@ -152,24 +141,27 @@ def is_descendant_of(
     """
     if not candidate_parent_id:
         return False
+    if candidate_parent_id == file_id:
+        return True
 
-    visited: set[str] = set()
-    current_id: str | None = candidate_parent_id
-
-    while current_id:
-        if current_id in visited:
-            # 已有环：继续走下去也不会再遇到新节点
-            return False
-        if current_id == file_id:
-            return True
-        visited.add(current_id)
-
-        current = session.get(File, current_id, populate_existing=refresh_nodes)
-        if current is None:
-            return False
-        current_id = current.parent_id
-
-    return False
+    # Single recursive CTE reading only (id, parent_id) — always reads fresh DB state,
+    # avoiding N+1 full-row fetches (and File.content TOAST loads). UNION breaks cycles.
+    del refresh_nodes
+    ancestors = (
+        select(File.id.label("id"), File.parent_id.label("parent_id"))
+        .where(File.id == candidate_parent_id)
+        .cte("file_ancestors", recursive=True)
+    )
+    ancestors = ancestors.union(
+        select(File.id, File.parent_id).join(ancestors, File.id == ancestors.c.parent_id)
+    )
+    hit = session.exec(
+        select(literal(1))
+        .select_from(ancestors)
+        .where(or_(ancestors.c.id == file_id, ancestors.c.parent_id == file_id))
+        .limit(1)
+    ).first()
+    return hit is not None
 
 
 def validate_parent_assignment(
@@ -299,18 +291,17 @@ class FileRestoreConflictError(ValueError):
     """Restore cannot complete due to missing live parent or sibling title conflict."""
 
 
-def load_file_for_write(session: Session, file_id: str) -> File | None:
-    """读取待写入的文件行（PG 用 FOR NO KEY UPDATE 行锁，SQLite 强制重新 SELECT）。"""
-    from database import is_postgres
-
-    if is_postgres:
-        return session.exec(
-            select(File)
-            .where(File.id == file_id)
-            .with_for_update(key_share=True)
-            .execution_options(populate_existing=True)
-        ).first()
-    return session.get(File, file_id, populate_existing=True)
+def load_file_for_write(
+    session: Session,
+    file_id: str,
+    *,
+    defer_content: bool = False,
+) -> File | None:
+    """读取待写入的文件行（PostgreSQL FOR NO KEY UPDATE 行锁）。"""
+    query = select(File).where(File.id == file_id).with_for_update(key_share=True)
+    if defer_content:
+        query = query.options(defer(File.content))
+    return session.exec(query.execution_options(populate_existing=True)).first()
 
 
 def _collect_deleted_descendants(
@@ -318,20 +309,21 @@ def _collect_deleted_descendants(
     project_id: str,
     root_id: str,
     target_stamp: datetime,
-    *,
-    is_postgres: bool,
 ) -> list[File]:
     descendants: list[File] = []
     frontier = [root_id]
     seen = {root_id}
     while frontier:
-        query = select(File).where(
-            File.project_id == project_id,
-            col(File.parent_id).in_(frontier),
-            File.is_deleted.is_(True),
+        query = (
+            select(File)
+            .options(defer(File.content))
+            .where(
+                File.project_id == project_id,
+                col(File.parent_id).in_(frontier),
+                File.is_deleted.is_(True),
+            )
+            .with_for_update(key_share=True)
         )
-        if is_postgres:
-            query = query.with_for_update(key_share=True)
         rows = session.exec(query.execution_options(populate_existing=True)).all()
         frontier = []
         for row in rows:
@@ -348,22 +340,37 @@ def _collect_deleted_descendants(
 
 
 def _ensure_no_live_title_conflicts(session: Session, project_id: str, items: list[File]) -> None:
-    for item in items:
-        parent_clause = (
-            File.parent_id.is_(None)
-            if item.parent_id is None
-            else File.parent_id == item.parent_id
+    if not items:
+        return
+
+    root_titles = sorted({item.title for item in items if item.parent_id is None})
+    nested_pairs = sorted({(item.parent_id, item.title) for item in items if item.parent_id is not None})
+
+    clauses = []
+    if root_titles:
+        clauses.append(and_(File.parent_id.is_(None), col(File.title).in_(root_titles)))
+    if nested_pairs:
+        clauses.append(tuple_(File.parent_id, File.title).in_(nested_pairs))
+    if not clauses:
+        return
+
+    live_rows = session.exec(
+        select(File.id, File.parent_id, File.title).where(
+            File.project_id == project_id,
+            File.is_deleted.is_(False),
+            or_(*clauses),
         )
-        clash = session.exec(
-            select(File.id).where(
-                File.project_id == project_id,
-                parent_clause,
-                File.title == item.title,
-                File.is_deleted.is_(False),
-                File.id != item.id,
-            )
-        ).first()
-        if clash is not None:
+    ).all()
+    if not live_rows:
+        return
+
+    live_by_key: dict[tuple[str | None, str], set[str]] = {}
+    for clash_id, clash_parent_id, clash_title in live_rows:
+        live_by_key.setdefault((clash_parent_id, clash_title), set()).add(clash_id)
+
+    for item in items:
+        clash_ids = live_by_key.get((item.parent_id, item.title))
+        if clash_ids and (len(clash_ids) > 1 or item.id not in clash_ids):
             raise FileRestoreConflictError(
                 f"原位置已存在同名文件《{item.title}》，请先改名后再恢复"
             )
@@ -379,7 +386,6 @@ def restore_deleted_file(
     tool_use_id: str | None = None,
 ) -> dict[str, Any]:
     """Restore a soft-deleted file (and descendants stamped with the same deletion timestamp)."""
-    from database import is_postgres
     from services.chat_tool_cards import read_delete_card_deleted_at, record_delete_card_restored
 
     file = session.get(File, file_id)
@@ -402,8 +408,7 @@ def restore_deleted_file(
     )
 
     lock_project_for_files(session, project_id, exclusive=True)
-    lock_ctx = contextlib.nullcontext() if is_postgres else file_write_lock(file_id)
-    with lock_ctx:
+    with contextlib.nullcontext():
         file = load_file_for_write(session, file_id)
         if not file:
             raise FileRestoreNotFoundError(file_id)
@@ -416,7 +421,7 @@ def restore_deleted_file(
             restored_stamp = card_deleted_at
             targets = (
                 _collect_deleted_descendants(
-                    session, project_id, file.id, card_deleted_at, is_postgres=is_postgres
+                    session, project_id, file.id, card_deleted_at
                 )
                 if file.file_type == FILE_TYPE_FOLDER and card_deleted_at is not None
                 else []
@@ -438,7 +443,7 @@ def restore_deleted_file(
             if file.file_type == FILE_TYPE_FOLDER and restored_stamp is not None:
                 targets.extend(
                     _collect_deleted_descendants(
-                        session, project_id, file.id, restored_stamp, is_postgres=is_postgres
+                        session, project_id, file.id, restored_stamp
                     )
                 )
 

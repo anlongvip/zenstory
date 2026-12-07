@@ -6,6 +6,7 @@
   "confirm": "确认",
   "delete": "删除",
   "save": "保存",
+  "saving": "保存中…",
   "edit": "编辑",
   "create": "创建",
   "close": "关闭",
@@ -28,9 +29,9 @@
   "unlimited": "不限",
   "noData": "暂无数据",
   "untitled": "未命名",
+  "userFallback": "用户",
   "showing": "第 {{from}}–{{to}} 条，共 {{total}} 条",
   "confirmDelete": "确定要删除吗？",
-  "operationSuccess": "操作成功",
   "operationFailed": "操作失败",
   "copyFailed": "复制失败，请手动复制",
   "errors": {
@@ -56,7 +57,6 @@
   "slogan": "让 AI 成为你的创作伙伴",
   "userMenu": {
     "profile": "个人资料",
-    "settings": "设置",
     "logout": "退出登录",
     "adminPanel": "管理后台",
     "open": "打开用户菜单",
@@ -66,8 +66,7 @@
   },
   "productMenu": {
     "title": "产品",
-    "aiStory": "AI 故事",
-    "aiManga": "AI 漫剧"
+    "aiStory": "AI 故事"
   },
   "separator": "、",
   "language": {
@@ -75,7 +74,8 @@
     "en": "EN",
     "switchToChinese": "切换到中文",
     "switchToEnglish": "Switch to English",
-    "simplifiedChinese": "简体中文"
+    "simplifiedChinese": "简体中文",
+    "select": "选择语言"
   },
   "relativeTime": {
     "justNow": "刚刚",
@@ -123,17 +123,11 @@
   "projectNotFound": "找不到这个项目",
   "tryAgain": "再试一次",
   "backToDashboard": "返回工作台",
-  "upgradePrompt": {
-    "badge": "升级建议"
-  },
   "viewUpgrade": "查看升级方案",
   "viewPlans": "查看套餐对比",
   "closeModal": "关闭对话框",
   "clearSearch": "清空搜索",
-  "closeSidebar": "关闭侧边栏",
   "loadingCard": "加载卡片中…",
-  "loadingTable": "加载表格中…",
-  "loadingText": "加载文本中…",
   "errorBoundary": {
     "title": "出了点问题",
     "pageDescription": "页面遇到意外错误。重新加载即可继续，已保存的内容不受影响。",

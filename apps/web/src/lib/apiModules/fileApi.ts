@@ -119,12 +119,16 @@ export interface FileUpdateVersionIntent {
    */
   word_count?: number;
   /**
-   * Optimistic-concurrency token: the `updated_at` this client saw when it
-   * loaded the content it is now saving.
+   * Monotonic integer optimistic-concurrency token: the `revision` this client
+   * saw when it loaded the content it is now saving.
    *
-   * When this field is present and the server-side `updated_at` has moved on,
-   * the backend answers 409 (`ERR_RESOURCE_CONFLICT`) with the current content
-   * instead of overwriting.
+   * Prioritized over `base_updated_at` on the server; nonmatching revisions
+   * return 409 (`ERR_RESOURCE_CONFLICT`) with `current_revision` and `current_content`.
+   */
+  base_revision?: number;
+  /**
+   * Legacy optimistic-concurrency token: the `updated_at` this client saw when it
+   * loaded the content it is now saving. Checked when `base_revision` is absent.
    */
   base_updated_at?: string;
 }
@@ -173,11 +177,13 @@ export const fileApi = {
       order?: number;
       metadata?: Record<string, unknown>;
     },
+    options?: { includeContent?: boolean },
   ) => {
     if (file.title !== undefined && isFileTitleTooLong(file.title)) {
       throw new ApiError(422, "ERR_FILE_TITLE_TOO_LONG");
     }
-    const updated = await api.put<File>(`/api/v1/files/${fileId}`, file);
+    const query = options?.includeContent ? "" : "?include_content=false";
+    const updated = await api.put<File>(`/api/v1/files/${fileId}${query}`, file);
     if (Object.prototype.hasOwnProperty.call(file, "content") && shouldTrackFileSaved(fileId)) {
       trackEvent("file_saved", {
         file_id: fileId,
@@ -252,6 +258,7 @@ export const fileApi = {
     const response = await authenticatedFetch(
       `/api/v1/projects/${projectId}/files/upload`,
       { method: "POST", body: formData },
+      { includeLanguage: true },
     );
 
     if (!response.ok) {
@@ -290,6 +297,7 @@ export const fileApi = {
     projectId: string,
     file: globalThis.File,
     parentId?: string,
+    options?: { includeContent?: boolean },
   ): Promise<{ files: File[]; total: number; errors: string[] }> => {
     const formData = new FormData();
     formData.append("files", file);
@@ -297,9 +305,11 @@ export const fileApi = {
       formData.append("parent_id", parentId);
     }
 
+    const query = options?.includeContent ? "" : "?include_content=false";
     const response = await authenticatedFetch(
-      `/api/v1/projects/${projectId}/files/upload-drafts`,
+      `/api/v1/projects/${projectId}/files/upload-drafts${query}`,
       { method: "POST", body: formData },
+      { includeLanguage: true },
     );
 
     if (!response.ok) {

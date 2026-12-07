@@ -18,14 +18,18 @@ import { toast } from "../../lib/toast";
 import { logger } from "../../lib/logger";
 import { captureException, trackEvent } from "../../lib/analytics";
 import { clearEditorDraftSnapshot } from "../../lib/editorDraftRecovery";
+import { editorDocStore } from "../../lib/editorDocStore";
 import {
   trackEditorDraftRecoveryResolved,
   trackEditorDraftRecoveryShown,
   trackEditorSaveConflict409,
 } from "../../lib/editorSafetyTelemetry";
 import { notifyEditorContentSaved } from "../../lib/editorSaveTracker";
-import { rebaseLocalEdits } from "../../lib/rebaseLocalEdits";
-import { applyPendingEditsToDiffs, computeParagraphReviewDiffs } from "../../lib/diffReview";
+import {
+  getCachedDiffReviewModule,
+  getCachedRebaseLocalEditsModule,
+  loadRebaseLocalEditsModule,
+} from "../../lib/diffReviewLoader";
 import { consumePreloadedFile } from "../../lib/preloadedFileCache";
 import { updateWorkbenchSwrInitialFile } from "../../lib/workbenchSwrCache";
 import type { DiffReviewState, File, FileType, TreeNodeType } from "../../types";
@@ -67,6 +71,9 @@ export function useConflictReviewSession({
   /**
    * Open the comparison for "the author has unsaved text written on an older
    * copy (`base`) and the server now holds a newer one".
+   *
+   * Loads the lazy `diff-match-patch` / `rebaseLocalEdits` chunk strictly on
+   * demand when a conflict actually occurs, returning synchronously once cached.
    */
   const openConflictReview = useCallback(
     (
@@ -74,25 +81,39 @@ export function useConflictReviewSession({
       base: string,
       serverContent: string,
       localContent: string,
-    ): ConflictReviewOutcome => {
-      const { merged, proposal, conflictEditIds } = rebaseLocalEdits(
-        base,
-        localContent,
-        serverContent,
-      );
-      if (proposal === serverContent) return "server";
-      if (merged === localContent) return "local";
-      enterDiffReview(fileId, localContent, merged, "conflict");
-      conflictReviewRef.current = {
-        fileId,
-        originalContent: localContent,
-        modifiedContent: merged,
-        serverContent,
-        base,
-        undecidedConflictIds: new Set(conflictEditIds),
+      isStillValid?: () => boolean,
+    ): ConflictReviewOutcome | null | Promise<ConflictReviewOutcome | null> => {
+      const runWithModule = (rebaseLocalEdits: (b: string, l: string, s: string) => {
+        merged: string;
+        proposal: string;
+        conflictEditIds: string[];
+      }): ConflictReviewOutcome | null => {
+        if (isStillValid && !isStillValid()) return null;
+        const { merged, proposal, conflictEditIds } = rebaseLocalEdits(
+          base,
+          localContent,
+          serverContent,
+        );
+        if (proposal === serverContent) return "server";
+        if (merged === localContent) return "local";
+        enterDiffReview(fileId, localContent, merged, "conflict");
+        conflictReviewRef.current = {
+          fileId,
+          originalContent: localContent,
+          modifiedContent: merged,
+          serverContent,
+          base,
+          undecidedConflictIds: new Set(conflictEditIds),
+        };
+        for (const editId of conflictEditIds) rejectEdit(editId);
+        return "review";
       };
-      for (const editId of conflictEditIds) rejectEdit(editId);
-      return "review";
+
+      const cached = getCachedRebaseLocalEditsModule();
+      if (cached) {
+        return runWithModule(cached.rebaseLocalEdits);
+      }
+      return loadRebaseLocalEditsModule().then((mod) => runWithModule(mod.rebaseLocalEdits));
     },
     [enterDiffReview, rejectEdit],
   );
@@ -168,10 +189,20 @@ export function buildReviewLeaveDraft(
   const undecided = review.pendingEdits.some(
     (edit) => edit.status === "rejected" && conflict.undecidedConflictIds.has(edit.id),
   );
-  const diffs = computeParagraphReviewDiffs(review.originalContent, review.modifiedContent);
+  const diffReviewMod = getCachedDiffReviewModule();
+  if (!diffReviewMod) {
+    return {
+      title: editTitle,
+      content: review.modifiedContent,
+      baseRevision: undecided ? undefined : opened.revision,
+      baseUpdatedAt: undecided ? undefined : opened.updated_at,
+    };
+  }
+  const diffs = diffReviewMod.computeParagraphReviewDiffs(review.originalContent, review.modifiedContent);
   return {
     title: editTitle,
-    content: applyPendingEditsToDiffs(diffs, review.pendingEdits),
+    content: diffReviewMod.applyPendingEditsToDiffs(diffs, review.pendingEdits),
+    baseRevision: undecided ? undefined : opened.revision,
     baseUpdatedAt: undecided ? undefined : opened.updated_at,
   };
 }
@@ -199,7 +230,8 @@ export interface UseReviewedFileCommitOptions {
     base: string,
     serverContent: string,
     localContent: string,
-  ) => ConflictReviewOutcome;
+    isStillValid?: () => boolean,
+  ) => ConflictReviewOutcome | null | Promise<ConflictReviewOutcome | null>;
   conflictReviewRef: MutableRefObject<ConflictReview | null>;
   activeProjectIdRef: MutableRefObject<string | null>;
   selectedIdRef: MutableRefObject<string | undefined>;
@@ -286,6 +318,7 @@ export function useReviewedFileCommit({
           content,
           ...(titleChanged ? { title: reviewedTitle } : {}),
           ...updateMeta,
+          ...(typeof opened.revision === "number" ? { base_revision: opened.revision } : {}),
           base_updated_at: opened.updated_at,
         });
         if (!isStillCurrent()) return;
@@ -295,10 +328,12 @@ export function useReviewedFileCommit({
           ...base,
           content,
           ...(titleChanged ? { title: reviewedTitle } : {}),
+          ...(typeof updated?.revision === "number" ? { revision: updated.revision } : {}),
           updated_at: updated?.updated_at ?? base.updated_at,
         };
         serverSyncSeqRef.current += 1;
         currentFileRef.current = saved;
+        editorDocStore.recordSaveSuccess(saved);
         setFile(saved);
         setEditContent(content);
         markServerBaseline(saved);
@@ -352,15 +387,49 @@ export function useReviewedFileCommit({
           if (!current) return;
           const serverContent =
             typeof err.details.current_content === "string" ? err.details.current_content : "";
+          const serverRevision =
+            typeof err.details.current_revision === "number"
+              ? err.details.current_revision
+              : current.revision;
           const serverUpdatedAt =
             typeof err.details.current_updated_at === "string"
               ? err.details.current_updated_at
               : current.updated_at;
-          const latest: File = { ...current, content: serverContent, updated_at: serverUpdatedAt };
+          const latest: File = {
+            ...current,
+            content: serverContent,
+            ...(typeof serverRevision === "number" ? { revision: serverRevision } : {}),
+            updated_at: serverUpdatedAt,
+          };
           currentFileRef.current = latest;
+          editorDocStore.recordSaveConflict(fileId, {
+            projectId,
+            currentContent: serverContent,
+            currentRevision: serverRevision,
+            currentUpdatedAt: serverUpdatedAt,
+          });
           setFile(latest);
           consumePreloadedFile(queryClient, currentUserId, projectId, fileId);
-          const outcome = openConflictReview(fileId, conflictBase, serverContent, content);
+          const outcomeOrPromise = openConflictReview(
+            fileId,
+            conflictBase,
+            serverContent,
+            content,
+            isStillCurrent,
+          );
+          let outcome: ConflictReviewOutcome | null;
+          try {
+            outcome =
+              outcomeOrPromise === null || typeof outcomeOrPromise === "string"
+                ? outcomeOrPromise
+                : await outcomeOrPromise;
+          } catch (rebaseErr) {
+            logger.error("[Editor] Failed to load conflict rebase module:", rebaseErr);
+            if (!isStillCurrent()) return;
+            toast.error(t("editor:saveStaleWriteConflict"));
+            return;
+          }
+          if (!outcome || !isStillCurrent()) return;
           onStaleWrite?.(latest, outcome);
           if (outcome === "server") {
             exitDiffReview();

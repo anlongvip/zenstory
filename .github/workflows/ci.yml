@@ -139,7 +139,7 @@ jobs:
     if: needs.detect-changes.outputs.backend == 'true' || needs.detect-changes.outputs.ci == 'true'
     name: backend-test (${{ matrix.shard }})
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -156,6 +156,19 @@ jobs:
           targets: tests --ignore=tests/test_api
 
     services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: zenstory_test
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
       redis:
         image: redis:7-alpine
         ports:
@@ -194,6 +207,8 @@ jobs:
 
     - name: Run unit tests with pytest
       env:
+        DATABASE_URL: postgresql://test:test@localhost:5433/zenstory_test
+        ZENSTORY_TEST_POSTGRES_ADMIN_URL: postgresql://test:test@localhost:5433/zenstory_test
         ZENSTORY_TEST_REDIS_URL: redis://localhost:6380/1
         COVERAGE_FILE: .coverage.${{ matrix.shard }}
         SHARD_TARGETS: ${{ matrix.targets }}
@@ -354,7 +369,7 @@ jobs:
           exit 1
         fi
         alembic stamp head
-        alembic downgrade -7
+        alembic downgrade -8
         alembic upgrade head
         alembic upgrade head
         python - <<'PY'
@@ -385,6 +400,8 @@ jobs:
                 assert getattr(project_cols[col]["type"], "length", None) == 2000, (
                     f"Expected project.{col} length 2000, got {project_cols[col]['type']!r}"
                 )
+            file_cols = {col["name"] for col in inspector.get_columns("file")}
+            assert "revision" in file_cols, "Missing file.revision"
         finally:
             engine.dispose()
         PY
@@ -442,6 +459,8 @@ jobs:
 
     - name: Register every production Prefect deployment
       working-directory: apps/server
+      env:
+        DATABASE_URL: postgresql://test:test@localhost:5433/zenstory_test
       run: |
         set -euo pipefail
         prefect server start --host 127.0.0.1 --port 4200 > /tmp/prefect-deploy.log 2>&1 &
@@ -607,12 +626,12 @@ jobs:
         python3 - <<'PYTHON'
         from pathlib import Path
         report = Path('coverage/site-lcov.info').read_text()
-        for name in ('build-docs-pages.mjs', 'build-org-pages.mjs', 'build-site-layout.mjs'):
+        for name in ('build-site-layout.mjs',):
             records = [r for r in report.split('end_of_record') if f'SF:scripts/{name}\n' in r]
             assert len(records) == 1, f'Missing or duplicate generator coverage: {name}'
             assert any(line.startswith('DA:') and int(line.split(',')[1]) > 0
                        for line in records[0].splitlines()), f'No measured generator coverage: {name}'
-        print('All three generators have measured coverage, including spawned processes.')
+        print('App layout generator has measured coverage.')
         PYTHON
 
     - name: Upload frontend coverage to Codecov

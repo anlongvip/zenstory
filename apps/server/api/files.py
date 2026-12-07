@@ -11,26 +11,41 @@ import re
 import threading
 from collections.abc import Iterator
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Body, Depends, Form, Query, Response, UploadFile
+from fastapi import APIRouter, Body, Depends, Form, Header, Query, Response, UploadFile
 from fastapi import File as FastAPIFile
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pydantic_core import PydanticCustomError
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import load_only
+from sqlalchemy.orm import defer, load_only
 from sqlmodel import Session, col, select
 
 from config.datetime_utils import advance_timestamp, normalize_datetime_to_utc, utcnow
+from config.project_templates import (
+    detect_project_language_from_folders,
+    get_template_folder_title,
+)
 from core.error_codes import ErrorCode
 from core.error_handler import APIException
+from core.http_etag import (
+    apply_conditional_headers,
+    build_conditional_headers,
+    build_not_modified_response,
+    format_weak_etag,
+    if_none_match_matches,
+    weak_etag_from_hash,
+)
+from core.i18n import canonical_language, resolve_user_language
+from core.messages import get_message
 from core.project_access import verify_project_ownership
 from database import get_session
 from models import (
     ACTIVATION_EVENT_FIRST_AI_ACTION_ACCEPTED,
     ACTIVATION_EVENT_FIRST_FILE_SAVED,
     File,
+    Project,
     User,
 )
 from models.file_model import MAX_FILE_TITLE_LENGTH
@@ -58,7 +73,6 @@ from services.file_tree_rules import (
     restore_deleted_file,
     validate_parent_assignment,
 )
-from utils.file_write_lock import file_write_lock
 from utils.logger import get_logger, log_with_context
 from utils.text_metrics import count_words
 from utils.title_sequence import (
@@ -183,7 +197,32 @@ def _truncate_title(title: str, max_length: int = 80) -> str:
     return normalized[: max_length - 1].rstrip() + "…"
 
 
-def _build_upload_snippets(base_title: str, content: str) -> list[tuple[str, str]]:
+_MATERIAL_UPLOAD_FALLBACKS: dict[str, tuple[str, str]] = {
+    "zh": ("素材", "第 {i} 部分"),
+    "zh-TW": ("素材", "第 {i} 部分"),
+    "en": ("material", "Part {i}"),
+    "id": ("referensi", "Bagian {i}"),
+    "pt": ("material", "Parte {i}"),
+    "es": ("material", "Parte {i}"),
+    "ja": ("資料", "パート {i}"),
+    "ko": ("자료", "파트 {i}"),
+    "vi": ("tư liệu", "Phần {i}"),
+}
+
+
+def _material_upload_fallbacks(lang: str | None) -> tuple[str, str]:
+    if not isinstance(lang, str) or not lang.strip():
+        return _MATERIAL_UPLOAD_FALLBACKS["en"]
+    resolved = canonical_language(lang) or "en"
+    return _MATERIAL_UPLOAD_FALLBACKS.get(resolved, _MATERIAL_UPLOAD_FALLBACKS["en"])
+
+
+def _build_upload_snippets(
+    base_title: str,
+    content: str,
+    *,
+    lang: str | None = None,
+) -> list[tuple[str, str]]:
     """
     Build snippet list (title, content) for uploaded material.
 
@@ -192,7 +231,8 @@ def _build_upload_snippets(base_title: str, content: str) -> list[tuple[str, str
     2. Long content -> try chapter-based split first.
     3. If no chapter structure -> split by length.
     """
-    normalized_base_title = _truncate_title(base_title.strip() or "material")
+    fallback_title, fallback_part_tpl = _material_upload_fallbacks(lang)
+    normalized_base_title = _truncate_title(base_title.strip() or fallback_title)
 
     if len(content) <= MATERIAL_AUTO_SPLIT_TRIGGER_CHARS:
         return [(normalized_base_title, content)]
@@ -202,7 +242,10 @@ def _build_upload_snippets(base_title: str, content: str) -> list[tuple[str, str
 
     if chapter_segments:
         for chapter_index, (chapter_heading, chapter_content) in enumerate(chapter_segments, start=1):
-            chapter_label = _truncate_title(chapter_heading or f"Part {chapter_index}", 60)
+            chapter_label = _truncate_title(
+                chapter_heading or fallback_part_tpl.format(i=chapter_index),
+                60,
+            )
             chapter_title_base = f"{normalized_base_title} - {chapter_label}"
 
             sub_chunks = _split_content_by_length(chapter_content, MATERIAL_AUTO_SPLIT_MAX_CHARS)
@@ -237,16 +280,38 @@ def _strip_heading_line(content: str, heading: str) -> str:
     return content
 
 
+_DRAFT_UPLOAD_FALLBACKS: dict[str, tuple[str, str]] = {
+    "zh": ("正文", "章节"),
+    "zh-TW": ("正文", "章節"),
+    "en": ("Draft", "Chapter"),
+    "id": ("Naskah", "Bab"),
+    "pt": ("Manuscrito", "Capítulo"),
+    "es": ("Manuscrito", "Capítulo"),
+    "ja": ("下書き", "章"),
+    "ko": ("초고", "회차"),
+    "vi": ("Bản thảo", "Chương"),
+}
+
+
+def _draft_upload_fallbacks(lang: str | None) -> tuple[str, str]:
+    from core.i18n import canonical_language
+
+    resolved = "zh" if (not lang or not lang.strip()) else (canonical_language(lang) or "en")
+    return _DRAFT_UPLOAD_FALLBACKS.get(resolved, _DRAFT_UPLOAD_FALLBACKS["en"])
+
+
 def _build_draft_chapters(
     base_title: str,
     content: str,
+    lang: str = "zh",
 ) -> list[tuple[str, str, int | None, int | None]]:
     """
     Build draft chapter list from uploaded novel text.
     Splits by chapter headings ONLY — no length-based splitting.
     No chapters = entire content as a single draft.
     """
-    normalized = _truncate_title(base_title.strip() or "draft")
+    fallback_draft, fallback_chapter = _draft_upload_fallbacks(lang)
+    normalized = _truncate_title(base_title.strip() or fallback_draft)
 
     chapter_segments = _extract_chapter_segments(content)
 
@@ -271,7 +336,7 @@ def _build_draft_chapters(
 
     chapters = []
     for heading, chapter_content in chapter_segments:
-        label = _truncate_title(heading or "章节", 60)
+        label = _truncate_title(heading or fallback_chapter, 60)
         body = _strip_heading_line(chapter_content, heading)
         chapters.append(
             (
@@ -349,12 +414,19 @@ class FileUpdate(BaseModel):
             "version inside USER_VERSION_COALESCE_WINDOW_SECONDS."
         ),
     )
+    base_revision: int | None = Field(
+        default=None,
+        ge=1,
+        description=(
+            "单调递增整型乐观锁令牌：客户端加载这份正文时拿到的 revision。"
+            "优先于 base_updated_at 校验；服务端当前 revision 与之不等时返回 409。"
+        ),
+    )
     base_updated_at: datetime | None = Field(
         default=None,
         description=(
-            "乐观并发令牌：客户端加载这份正文时拿到的 updated_at。"
-            "服务端发现文件在此之后被改过（例如 agent 的 edit_file），则返回 409，"
-            "避免编辑器的防抖自动保存用陈旧整篇快照静默覆盖 AI 的编辑结果。"
+            "兼容旧客户端的乐观并发令牌：客户端加载这份正文时拿到的 updated_at。"
+            "仅在未传 base_revision 时生效。"
         ),
     )
 
@@ -381,6 +453,7 @@ class FileResponse(BaseModel):
     parent_id: str | None
     order: int
     file_metadata: str | None
+    revision: int = Field(default=1, description="单调递增乐观锁修订号")
     created_at: datetime
     updated_at: datetime
     version_quota_exceeded: bool = Field(
@@ -392,6 +465,43 @@ class FileResponse(BaseModel):
     )
 
     model_config = ConfigDict(from_attributes=True)
+
+
+_FILE_REFRESH_WITHOUT_CONTENT_ATTRS: tuple[str, ...] = (
+    "id",
+    "project_id",
+    "title",
+    "file_type",
+    "parent_id",
+    "order",
+    "file_metadata",
+    "revision",
+    "created_at",
+    "updated_at",
+)
+
+
+def _build_file_response(
+    file: File,
+    *,
+    include_content: bool = True,
+    version_quota_exceeded: bool = False,
+) -> FileResponse:
+    """Construct FileResponse without triggering deferred File.content loads when excluded."""
+    return FileResponse(
+        id=file.id,
+        project_id=file.project_id,
+        title=file.title,
+        content=file.content if include_content else "",
+        file_type=file.file_type,
+        parent_id=file.parent_id,
+        order=file.order,
+        file_metadata=file.file_metadata,
+        revision=file.revision,
+        created_at=file.created_at,
+        updated_at=file.updated_at,
+        version_quota_exceeded=version_quota_exceeded,
+    )
 
 
 def _resolve_change_type(change_type: str | None) -> str:
@@ -406,8 +516,13 @@ def _resolve_change_type(change_type: str | None) -> str:
     return change_type
 
 
-def _load_file_for_write(session: Session, file_id: str) -> File | None:
-    return load_file_for_write(session, file_id)
+def _load_file_for_write(
+    session: Session,
+    file_id: str,
+    *,
+    defer_content: bool = False,
+) -> File | None:
+    return load_file_for_write(session, file_id, defer_content=defer_content)
 
 
 _stale_write_conflict_lock = threading.Lock()
@@ -443,20 +558,59 @@ def _assert_not_stale_write(
     file: File,
     base_updated_at: datetime | None,
     *,
+    base_revision: int | None = None,
     change_type: str = CHANGE_TYPE_EDIT,
 ) -> None:
     """
     乐观并发校验：客户端提交的是「整篇正文快照」，纯加锁挡不住丢更新——
     锁只保证串行，陈旧快照照样会在拿到锁之后原样覆盖别人刚写完的内容。
 
-    因此当客户端带了加载时的 updated_at、而服务端的 updated_at 已经更新
-    （典型场景：用户编辑器 3 秒防抖自动保存待发时，agent 的 edit_file 先落库），
-    直接返回 409 并把服务端当前正文回带，交给前端刷新/合并。
+    优先比对单调整型 revision（无时钟回拨/微秒撞车/时区序列化歧义）；
+    旧客户端未传 base_revision 时退回到 base_updated_at 比较，并在 409 detail
+    中一并返回 current_revision，便于前端平滑收敛到单一 revision 状态机。
     """
+    current_revision = file.revision if isinstance(file.revision, int) and file.revision >= 1 else 1
+    current = normalize_datetime_to_utc(file.updated_at)
+
+    if base_revision is not None:
+        if current_revision == base_revision:
+            return
+
+        process_conflict_count = _record_stale_write_conflict(change_type)
+        log_with_context(
+            logger,
+            logging.WARNING,
+            "Editor save conflict 409",
+            event="editor_save_conflict_409",
+            project_id=file.project_id,
+            file_id=file.id,
+            change_type=change_type,
+            reason="stale_write",
+            base_revision=base_revision,
+            current_revision=current_revision,
+            process_conflict_count=process_conflict_count,
+        )
+
+        detail: dict[str, Any] = {
+            "reason": "stale_write",
+            "file_id": file.id,
+            "current_content": file.content or "",
+            "current_revision": current_revision,
+            "base_revision": base_revision,
+            "current_updated_at": current.isoformat(),
+        }
+        if base_updated_at is not None:
+            detail["base_updated_at"] = normalize_datetime_to_utc(base_updated_at).isoformat()
+
+        raise APIException(
+            error_code=ErrorCode.RESOURCE_CONFLICT,
+            status_code=409,
+            detail=detail,
+        )
+
     if base_updated_at is None:
         return
 
-    current = normalize_datetime_to_utc(file.updated_at)
     base = normalize_datetime_to_utc(base_updated_at)
     if current <= base:
         return
@@ -471,6 +625,7 @@ def _assert_not_stale_write(
         file_id=file.id,
         change_type=change_type,
         reason="stale_write",
+        current_revision=current_revision,
         stale_delta_ms=max(0, int((current - base).total_seconds() * 1000)),
         process_conflict_count=process_conflict_count,
     )
@@ -482,6 +637,7 @@ def _assert_not_stale_write(
             "reason": "stale_write",
             "file_id": file.id,
             "current_content": file.content or "",
+            "current_revision": current_revision,
             "current_updated_at": current.isoformat(),
             "base_updated_at": base.isoformat(),
         },
@@ -562,7 +718,44 @@ def _recover_upload_folder(
     return fresh
 
 
-def _ensure_material_folder(session: Session, project_id: str, *, commit: bool = True) -> File:
+def _detect_project_folder_lang(
+    session: Session,
+    project_id: str,
+    *,
+    fallback_lang: str | None = None,
+) -> tuple[str, str | None]:
+    """Detect a project's canonical UI locale from its existing root folders across all 9 locales."""
+    project = session.get(Project, project_id)
+    project_type = project.project_type if project else None
+    effective_fallback = (
+        (canonical_language(fallback_lang) or "en")
+        if isinstance(fallback_lang, str) and fallback_lang.strip()
+        else "zh"
+    )
+    root_titles = list(
+        session.exec(
+            select(File.title)
+            .where(File.project_id == project_id)
+            .where(File.file_type == "folder")
+            .where(col(File.parent_id).is_(None))
+            .where(File.is_deleted.is_(False))
+        ).all()
+    )
+    detected = detect_project_language_from_folders(
+        root_titles,
+        project_type=project_type,
+        fallback_lang=effective_fallback,
+    )
+    return detected or effective_fallback, project_type
+
+
+def _ensure_material_folder(
+    session: Session,
+    project_id: str,
+    *,
+    commit: bool = True,
+    fallback_lang: str | None = None,
+) -> File:
     """
     Ensure the canonical material folder exists for upload workflows.
 
@@ -570,19 +763,6 @@ def _ensure_material_folder(session: Session, project_id: str, *, commit: bool =
     `commit=False`, the caller owns the Project SHARE gate and transaction;
     helper-owned mode commits its mutation and must not contain unrelated writes.
     """
-    # Heuristic language detection: project has no explicit language field.
-    # We infer from existing root folder titles to avoid creating "Materials" in
-    # Chinese projects (or vice-versa).
-    en_root_folder_markers = (
-        "Characters",
-        "Concept",
-        "Drafts",
-        "Scripts",
-        "Scenes",
-        "Episode Outlines",
-        "World Building",
-    )
-
     material_folder_id = f"{project_id}-material-folder"
     material_folder = session.get(File, material_folder_id, populate_existing=True)
 
@@ -592,20 +772,16 @@ def _ensure_material_folder(session: Session, project_id: str, *, commit: bool =
     if commit:
         lock_project_for_files(session, project_id)
 
-    has_en_root_folder = (
-        session.exec(
-            select(File.id)
-            .where(File.project_id == project_id)
-            .where(File.file_type == "folder")
-            .where(File.parent_id.is_(None))
-            .where(File.is_deleted.is_(False))
-            .where(File.title.in_(en_root_folder_markers))
-            .limit(1)
-        ).first()
-        is not None
+    project_lang, project_type = _detect_project_folder_lang(
+        session,
+        project_id,
+        fallback_lang=fallback_lang,
     )
-
-    material_title = "Materials" if has_en_root_folder else "素材"
+    material_title = get_template_folder_title(
+        "material-folder",
+        project_type=project_type,
+        lang=project_lang,
+    )
 
     material_folder = File(
         id=material_folder_id,
@@ -636,7 +812,13 @@ def _ensure_material_folder(session: Session, project_id: str, *, commit: bool =
     return material_folder
 
 
-def _ensure_draft_folder(session: Session, project_id: str, *, commit: bool = True) -> File:
+def _ensure_draft_folder(
+    session: Session,
+    project_id: str,
+    *,
+    commit: bool = True,
+    fallback_lang: str | None = None,
+) -> File:
     """Ensure the draft/script folder; transaction ownership matches material."""
     draft_folder_id = f"{project_id}-draft-folder"
     draft_folder = session.get(File, draft_folder_id, populate_existing=True)
@@ -657,25 +839,21 @@ def _ensure_draft_folder(session: Session, project_id: str, *, commit: bool = Tr
     if commit:
         lock_project_for_files(session, project_id)
 
-    # Detect language from existing root folders
-    en_markers = ("Characters", "Concept", "Drafts", "Scripts", "Scenes", "Episode Outlines", "World Building")
-    has_en_root = (
-        session.exec(
-            select(File.id)
-            .where(File.project_id == project_id)
-            .where(File.file_type == "folder")
-            .where(File.parent_id.is_(None))
-            .where(File.is_deleted.is_(False))
-            .where(File.title.in_(en_markers))
-            .limit(1)
-        ).first()
-        is not None
+    project_lang, project_type = _detect_project_folder_lang(
+        session,
+        project_id,
+        fallback_lang=fallback_lang,
+    )
+    draft_title = get_template_folder_title(
+        "draft-folder",
+        project_type=project_type,
+        lang=project_lang,
     )
 
     draft_folder = File(
         id=draft_folder_id,
         project_id=project_id,
-        title="Drafts" if has_en_root else "正文",
+        title=draft_title,
         file_type="folder",
         parent_id=None,
         order=3,
@@ -731,6 +909,7 @@ def get_files(
                 File.parent_id,
                 File.order,
                 File.file_metadata,
+                File.revision,
                 File.created_at,
                 File.updated_at,
             )
@@ -749,13 +928,79 @@ def get_files(
     return session.exec(query).all()
 
 
+def _normalize_etag_timestamp_iso(value: datetime | str | None) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value)
+        except ValueError:
+            return value
+    return normalize_datetime_to_utc(value).isoformat()
+
+
+def _build_file_etag(revision: int | None, updated_at: datetime | str | None) -> str:
+    rev = revision if isinstance(revision, int) and revision >= 1 else 1
+    return format_weak_etag(f"r{rev}:{_normalize_etag_timestamp_iso(updated_at)}")
+
+
+def _build_file_tree_etag(
+    *,
+    project_id: str,
+    include_content: bool,
+    file_count: int,
+    max_revision: int,
+    sum_revision: int,
+    max_updated_at: datetime | str | None,
+) -> str:
+    fingerprint = (
+        f"ft:{project_id}:{int(include_content)}:{file_count}:"
+        f"{max_revision}:{sum_revision}:{_normalize_etag_timestamp_iso(max_updated_at)}"
+    )
+    return weak_etag_from_hash(fingerprint)
+
+
+def _load_file_tree_fingerprint(
+    session: Session,
+    project_id: str,
+) -> tuple[int, int, int, datetime | str | None]:
+    row = session.exec(
+        select(
+            func.count(File.id),
+            func.coalesce(func.max(File.revision), 0),
+            func.coalesce(func.sum(File.revision), 0),
+            func.max(File.updated_at),
+        ).where(
+            File.project_id == project_id,
+            File.is_deleted.is_(False),
+        )
+    ).one()
+    return int(row[0] or 0), int(row[1] or 0), int(row[2] or 0), row[3]
+
+
 @router.get("/files/{file_id}", response_model=FileResponse)
 def get_file(
     file_id: str,
+    response: Response,
     current_user: User = Depends(get_current_active_user),
-    session: Session = Depends(get_session)
+    session: Session = Depends(get_session),
+    if_none_match: Annotated[str | None, Header(alias="If-None-Match")] = None,
 ):
     """Get a specific file by ID."""
+    if if_none_match:
+        # Lightweight metadata query avoids loading TOAST File.content on 304 hits.
+        meta_row = session.exec(
+            select(File.project_id, File.is_deleted, File.revision, File.updated_at).where(
+                File.id == file_id
+            )
+        ).first()
+        if not meta_row or meta_row[1]:
+            raise APIException(error_code=ErrorCode.FILE_NOT_FOUND, status_code=404)
+        verify_project_ownership(meta_row[0], current_user, session)
+        etag = _build_file_etag(meta_row[2], meta_row[3])
+        if if_none_match_matches(if_none_match, etag):
+            return build_not_modified_response(etag)
+
     file = session.get(File, file_id)
     if not file or file.is_deleted:
         raise APIException(error_code=ErrorCode.FILE_NOT_FOUND, status_code=404)
@@ -763,6 +1008,7 @@ def get_file(
     # Check project ownership
     verify_project_ownership(file.project_id, current_user, session)
 
+    apply_conditional_headers(response, _build_file_etag(file.revision, file.updated_at))
     return file
 
 
@@ -826,12 +1072,17 @@ def create_file(
     return file
 
 
-def _reject_renamed_title_too_long(new_title: str | None, current_title: str) -> None:
+def _reject_renamed_title_too_long(
+    new_title: str | None,
+    current_title: str,
+    *,
+    lang: str = "zh",
+) -> None:
     if new_title is not None and new_title != current_title and len(new_title) > MAX_FILE_TITLE_LENGTH:
         raise APIException(
             error_code=ErrorCode.VALIDATION_ERROR,
             status_code=422,
-            detail=f"文件标题最多 {MAX_FILE_TITLE_LENGTH} 个字符",
+            detail=get_message("file_title_too_long", lang).format(max_length=MAX_FILE_TITLE_LENGTH),
         )
 
 
@@ -840,7 +1091,12 @@ def update_file(
     file_id: str,
     file_data: FileUpdate,
     current_user: User = Depends(get_current_active_user),
-    session: Session = Depends(get_session)
+    session: Session = Depends(get_session),
+    accept_language: Annotated[str | None, Header(alias="Accept-Language")] = None,
+    include_content: Annotated[
+        bool,
+        Query(description="Whether to include full file content in the response (default: true)"),
+    ] = True,
 ):
     """Update an existing file."""
     # 请求参数校验必须先于任何写入：change_type/change_source 非法时若等到正文
@@ -852,27 +1108,23 @@ def update_file(
     change_source = CHANGE_SOURCE_USER
     change_summary = file_data.change_summary or "File updated"
 
-    from database import is_postgres
-
-    # 用户保存必须和 agent 的 edit_file / update_file 走同一条串行化通道。
-    # 上一轮只把 agent↔agent 序列化了，agent↔用户这条更常见的路径没有任何互斥。
-    # SQLite 没有行锁，用同一组进程内条带锁；PG 上互斥由 _load_file_for_write
-    # 里的 FOR NO KEY UPDATE 行锁提供，不再叠加进程内锁（与 agent 侧一致）。
-    lock_ctx = contextlib.nullcontext() if is_postgres else file_write_lock(file_id)
-
     content_changed = False
     version_quota_exceeded = False
 
     if "parent_id" in file_data.model_fields_set:
         # Structural writers lock Project before File.
-        target = session.get(File, file_id)
+        target = session.exec(
+            select(File).options(defer(File.content)).where(File.id == file_id)
+        ).first()
         if not target or target.is_deleted:
             raise APIException(error_code=ErrorCode.FILE_NOT_FOUND, status_code=404)
         verify_project_ownership(target.project_id, current_user, session)
         lock_project_for_files(session, target.project_id, exclusive=True)
 
-    with lock_ctx:
-        file = _load_file_for_write(session, file_id)
+    # PostgreSQL FOR NO KEY UPDATE row lock in _load_file_for_write serializes with agent edits.
+    with contextlib.nullcontext():
+        defer_content = not include_content and file_data.content is None
+        file = _load_file_for_write(session, file_id, defer_content=defer_content)
         if not file or file.is_deleted:
             raise APIException(error_code=ErrorCode.FILE_NOT_FOUND, status_code=404)
 
@@ -880,13 +1132,25 @@ def update_file(
         verify_project_ownership(file.project_id, current_user, session)
 
         # 陈旧写入检测：必须在拿到锁、读到最新行之后做，否则校验的是过期快照。
-        _assert_not_stale_write(file, file_data.base_updated_at, change_type=change_type)
+        _assert_not_stale_write(
+            file,
+            file_data.base_updated_at,
+            base_revision=file_data.base_revision,
+            change_type=change_type,
+        )
 
-        _reject_renamed_title_too_long(file_data.title, file.title)
+        if file_data.title is not None and file_data.title != file.title and len(file_data.title) > MAX_FILE_TITLE_LENGTH:
+            resolved_lang = resolve_user_language(session, current_user.id, accept_language)
+            _reject_renamed_title_too_long(file_data.title, file.title, lang=resolved_lang)
         prospective_title = file_data.title if file_data.title is not None else file.title
-        prospective_content = file_data.content if file_data.content is not None else file.content
-        pre_save_content = file.content
-        content_changed = file_data.content is not None and file_data.content != file.content
+        if file_data.content is not None:
+            pre_save_content = file.content
+            prospective_content = file_data.content
+            content_changed = file_data.content != pre_save_content
+        else:
+            pre_save_content = ""
+            prospective_content = ""
+            content_changed = False
         prospective_parent_id = file.parent_id
         if "parent_id" in file_data.model_fields_set:
             prospective_parent_id = _validate_parent_assignment(
@@ -911,6 +1175,10 @@ def update_file(
         if file_data.metadata is not None:
             updated_metadata = {**existing_metadata, **file_data.metadata}
 
+        computed_word_count: int | None = None
+        if content_changed:
+            computed_word_count = count_words(prospective_content)
+
         if content_changed and file.file_type in {"draft", "script"}:
             if updated_metadata is None:
                 updated_metadata = dict(existing_metadata)
@@ -924,8 +1192,9 @@ def update_file(
                 resolved_word_count = (
                     int(file_data.word_count)
                     if file_data.word_count is not None
-                    else count_words(prospective_content)
+                    else computed_word_count
                 )
+                assert resolved_word_count is not None
                 updated_metadata["word_count"] = max(0, resolved_word_count)
 
         prospective_metadata = json.dumps(updated_metadata) if updated_metadata is not None else file.file_metadata
@@ -950,8 +1219,12 @@ def update_file(
                     error_code=ErrorCode.VALIDATION_ERROR, status_code=400, message=str(exc),
                 ) from exc
 
-        file.title = prospective_title
-        file.content = prospective_content
+        if prospective_title != file.title:
+            file.title = prospective_title
+        if content_changed:
+            file.content = prospective_content
+        if computed_word_count is not None:
+            file._precomputed_word_count = (prospective_content, computed_word_count)  # type: ignore[attr-defined]
         file.parent_id = prospective_parent_id
         file.file_metadata = prospective_metadata
         file.order = prospective_order
@@ -970,15 +1243,22 @@ def update_file(
         # 历史不会被小改动刷屏，也不会漏掉任何一次保存。
         create_version_needed = content_changed
         if content_changed and change_type == CHANGE_TYPE_EDIT:
-            coalesce_target = file_version_service.find_coalescible_user_version(
-                session, file, pre_save_content=pre_save_content
+            coalesce_target, prev_content = (
+                file_version_service.find_coalescible_user_version_with_prev(
+                    session, file, pre_save_content=pre_save_content
+                )
             )
             if coalesce_target is not None:
                 try:
                     # 合并改写已有版本，不占新额度，额度已满也照常进行。
                     with session.begin_nested():
                         file_version_service.amend_latest_user_version(
-                            session, coalesce_target, file.content
+                            session,
+                            coalesce_target,
+                            file.content,
+                            previous_content=prev_content,
+                            word_count=computed_word_count,
+                            verified_latest=True,
                         )
                     create_version_needed = False
                 except Exception as e:
@@ -1034,6 +1314,7 @@ def update_file(
                         skip_quota=True,
                         quota_source=CHANGE_SOURCE_USER,
                         commit=False,
+                        precomputed_word_count=computed_word_count,
                     )
             except Exception as e:
                 log_with_context(
@@ -1050,7 +1331,15 @@ def update_file(
 
             record_first_work_action(session, current_user.id, file.project_id, "manual_write")
         session.commit()
-        session.refresh(file)
+        if include_content:
+            session.refresh(file)
+        else:
+            session.refresh(file, attribute_names=_FILE_REFRESH_WITHOUT_CONTENT_ATTRS)
+        response = _build_file_response(
+            file,
+            include_content=include_content,
+            version_quota_exceeded=version_quota_exceeded,
+        )
 
     if content_changed:
         if change_source == CHANGE_SOURCE_USER:
@@ -1058,10 +1347,10 @@ def update_file(
                 session,
                 user_id=current_user.id,
                 event_name=ACTIVATION_EVENT_FIRST_FILE_SAVED,
-                project_id=file.project_id,
+                project_id=response.project_id,
                 event_metadata={
-                    "file_id": file.id,
-                    "file_type": file.file_type,
+                    "file_id": response.id,
+                    "file_type": response.file_type,
                 },
             )
 
@@ -1070,16 +1359,13 @@ def update_file(
                 session,
                 user_id=current_user.id,
                 event_name=ACTIVATION_EVENT_FIRST_AI_ACTION_ACCEPTED,
-                project_id=file.project_id,
+                project_id=response.project_id,
                 event_metadata={
-                    "file_id": file.id,
-                    "file_type": file.file_type,
+                    "file_id": response.id,
+                    "file_type": response.file_type,
                 },
             )
 
-
-    response = FileResponse.model_validate(file)
-    response.version_quota_exceeded = version_quota_exceeded
     return response
 
 
@@ -1100,7 +1386,9 @@ def delete_file(
         recursive=recursive,
     )
 
-    file = session.get(File, file_id)
+    file = session.exec(
+        select(File).options(defer(File.content)).where(File.id == file_id)
+    ).first()
     if not file:
         log_with_context(
             logger,
@@ -1115,11 +1403,8 @@ def delete_file(
     verify_project_ownership(file.project_id, current_user, session)
 
     lock_project_for_files(session, file.project_id, exclusive=True)
-    from database import is_postgres
-
-    lock_ctx = contextlib.nullcontext() if is_postgres else file_write_lock(file_id)
-    with lock_ctx:
-        file = _load_file_for_write(session, file_id)
+    with contextlib.nullcontext():
+        file = _load_file_for_write(session, file_id, defer_content=True)
         if not file:
             raise APIException(error_code=ErrorCode.FILE_NOT_FOUND, status_code=404)
         verify_project_ownership(file.project_id, current_user, session)
@@ -1195,7 +1480,11 @@ def move_file(
     file_id: str,
     request: MoveFileRequest,
     current_user: User = Depends(get_current_active_user),
-    session: Session = Depends(get_session)
+    session: Session = Depends(get_session),
+    include_content: Annotated[
+        bool,
+        Query(description="Whether to include full file content in the response (default: true)"),
+    ] = True,
 ):
     """
     Move a file to a new parent folder.
@@ -1204,7 +1493,9 @@ def move_file(
     - Prevents moving a folder into its own descendants
     - Updates parent_id and timestamps
     """
-    file = session.get(File, file_id)
+    file = session.exec(
+        select(File).options(defer(File.content)).where(File.id == file_id)
+    ).first()
     if not file or file.is_deleted:
         raise APIException(error_code=ErrorCode.FILE_NOT_FOUND, status_code=404)
 
@@ -1212,11 +1503,8 @@ def move_file(
     verify_project_ownership(file.project_id, current_user, session)
 
     lock_project_for_files(session, file.project_id, exclusive=True)
-    from database import is_postgres
-
-    lock_ctx = contextlib.nullcontext() if is_postgres else file_write_lock(file_id)
-    with lock_ctx:
-        file = _load_file_for_write(session, file_id)
+    with contextlib.nullcontext():
+        file = _load_file_for_write(session, file_id, defer_content=not include_content)
         if not file or file.is_deleted:
             raise APIException(error_code=ErrorCode.FILE_NOT_FOUND, status_code=404)
         verify_project_ownership(file.project_id, current_user, session)
@@ -1232,7 +1520,11 @@ def move_file(
 
         session.add(file)
         session.commit()
-        session.refresh(file)
+        if include_content:
+            session.refresh(file)
+        else:
+            session.refresh(file, attribute_names=_FILE_REFRESH_WITHOUT_CONTENT_ATTRS)
+        response = _build_file_response(file, include_content=include_content)
 
     log_with_context(
         logger,
@@ -1240,11 +1532,10 @@ def move_file(
         "File moved successfully",
         user_id=current_user.id,
         file_id=file_id,
-        new_parent_id=file.parent_id,
+        new_parent_id=response.parent_id,
     )
 
-
-    return file
+    return response
 
 
 @router.post("/projects/{project_id}/files/reorder")
@@ -1269,16 +1560,16 @@ def reorder_files(
     if len(set(request.ordered_ids)) != len(request.ordered_ids):
         raise APIException(error_code=ErrorCode.VALIDATION_ERROR, status_code=400)
 
-    from database import is_postgres
-
     lock_project_for_files(session, project_id)
     verify_project_ownership(project_id, current_user, session)
     # Lock order is independent of request order; omitted siblings stay untouched.
-    query = select(File).where(
-        File.project_id == project_id, File.id.in_(request.ordered_ids),
-    ).order_by(File.id)
-    if is_postgres:
-        query = query.with_for_update(key_share=True)
+    query = (
+        select(File)
+        .options(defer(File.content))
+        .where(File.project_id == project_id, File.id.in_(request.ordered_ids))
+        .order_by(File.id)
+        .with_for_update(key_share=True)
+    )
     requested_files = {
         file.id: file
         for file in session.exec(query.execution_options(populate_existing=True)).all()
@@ -1401,13 +1692,13 @@ def _serialize_file_tree_json(root_items: list[dict[str, Any]]) -> str:
     return f'{{"tree":{serialize_file_tree_array_json(root_items)}}}'
 
 
-def build_project_file_tree(
+def _build_project_file_tree_with_etag(
     session: Session,
     project_id: str,
     *,
     include_content: bool = False,
-) -> list[dict[str, Any]]:
-    """Build the sorted hierarchical file tree for a project (without loading file bodies by default)."""
+) -> tuple[list[dict[str, Any]], str]:
+    """Build the sorted hierarchical file tree and its matching weak ETag."""
 
     def sort_key(item: dict):
         """
@@ -1441,16 +1732,32 @@ def build_project_file_tree(
                 File.parent_id,
                 File.order,
                 File.file_metadata,
+                File.revision,
                 File.created_at,
+                File.updated_at,
             )
         )
 
     files = session.exec(file_query).all()
 
+    file_count = len(files)
+    max_revision = 0
+    sum_revision = 0
+    max_updated_at: datetime | None = None
+
     # Build tree structure
     # Optimize: Use explicit loop to avoid repeated method calls
     file_dict: dict[str, dict[str, Any]] = {}
     for f in files:
+        rev = int(f.revision or 0)
+        if rev > max_revision:
+            max_revision = rev
+        sum_revision += rev
+        if f.updated_at is not None:
+            normalized_ts = normalize_datetime_to_utc(f.updated_at)
+            if max_updated_at is None or normalized_ts > max_updated_at:
+                max_updated_at = normalized_ts
+
         # Parse metadata inline to avoid method call overhead
         metadata = None
         if f.file_metadata:
@@ -1465,6 +1772,7 @@ def build_project_file_tree(
             "file_type": f.file_type,
             "parent_id": f.parent_id,
             "order": f.order,
+            "revision": f.revision,
             "created_at": f.created_at.isoformat() if f.created_at else "",
             "content": f.content if include_content else "",
             "metadata": metadata,
@@ -1490,6 +1798,27 @@ def build_project_file_tree(
     # Sort root items
     root_items.sort(key=sort_key)
 
+    etag = _build_file_tree_etag(
+        project_id=project_id,
+        include_content=include_content,
+        file_count=file_count,
+        max_revision=max_revision,
+        sum_revision=sum_revision,
+        max_updated_at=max_updated_at,
+    )
+    return root_items, etag
+
+
+def build_project_file_tree(
+    session: Session,
+    project_id: str,
+    *,
+    include_content: bool = False,
+) -> list[dict[str, Any]]:
+    """Build the sorted hierarchical file tree for a project (without loading file bodies by default)."""
+    root_items, _etag = _build_project_file_tree_with_etag(
+        session, project_id, include_content=include_content
+    )
     return root_items
 
 
@@ -1501,7 +1830,8 @@ def get_file_tree(
         description="Whether to include full file content in tree nodes (default: false)",
     ),
     current_user: User = Depends(get_current_active_user),
-    session: Session = Depends(get_session)
+    session: Session = Depends(get_session),
+    if_none_match: Annotated[str | None, Header(alias="If-None-Match")] = None,
 ):
     """
     Get the complete file tree for a project.
@@ -1512,9 +1842,30 @@ def get_file_tree(
     # Check project ownership
     verify_project_ownership(project_id, current_user, session)
 
-    root_items = build_project_file_tree(session, project_id, include_content=include_content)
+    if if_none_match:
+        file_count, max_revision, sum_revision, max_updated_at = _load_file_tree_fingerprint(
+            session, project_id
+        )
+        etag = _build_file_tree_etag(
+            project_id=project_id,
+            include_content=include_content,
+            file_count=file_count,
+            max_revision=max_revision,
+            sum_revision=sum_revision,
+            max_updated_at=max_updated_at,
+        )
+        if if_none_match_matches(if_none_match, etag):
+            return build_not_modified_response(etag)
 
-    return Response(content=_serialize_file_tree_json(root_items), media_type="application/json")
+    root_items, etag = _build_project_file_tree_with_etag(
+        session, project_id, include_content=include_content
+    )
+
+    return Response(
+        content=_serialize_file_tree_json(root_items),
+        media_type="application/json",
+        headers=build_conditional_headers(etag),
+    )
 
 
 # ==================== Material Upload ====================
@@ -1524,7 +1875,8 @@ def upload_material(
     project_id: str,
     file: UploadFile = FastAPIFile(...),
     current_user: User = Depends(get_current_active_user),
-    session: Session = Depends(get_session)
+    session: Session = Depends(get_session),
+    accept_language: Annotated[str | None, Header(alias="Accept-Language")] = None,
 ):
     """
     Upload a .txt / .md file as a material (snippet) in the project.
@@ -1597,8 +1949,9 @@ def upload_material(
         )
 
     # Validate every persisted text value before staging the folder or files.
+    resolved_lang = resolve_user_language(session, current_user.id, accept_language)
     base_title = os.path.splitext(file.filename)[0]
-    snippets = _build_upload_snippets(base_title, content)
+    snippets = _build_upload_snippets(base_title, content, lang=resolved_lang)
     try:
         for snippet_title, snippet_content in snippets:
             _reject_embedded_nul(snippet_title)
@@ -1609,7 +1962,12 @@ def upload_material(
     # 5. Ensure material folder exists (legacy non-novel projects may miss it)
     lock_project_for_files(session, project_id)
     verify_project_ownership(project_id, current_user, session)
-    material_folder = _ensure_material_folder(session, project_id, commit=False)
+    material_folder = _ensure_material_folder(
+        session,
+        project_id,
+        commit=False,
+        fallback_lang=resolved_lang,
+    )
 
     split_total = len(snippets)
 
@@ -1660,6 +2018,11 @@ def upload_drafts(
     parent_id: str | None = Form(None),
     current_user: User = Depends(get_current_active_user),
     session: Session = Depends(get_session),
+    accept_language: str | None = Header(default=None),
+    include_content: Annotated[
+        bool,
+        Query(description="Whether to include full file content in returned file objects (default: true)"),
+    ] = True,
 ):
     """
     Upload .txt/.md files as draft(s) in the project.
@@ -1676,6 +2039,7 @@ def upload_drafts(
         )
 
     # 3. Resolve target folder
+    resolved_lang = resolve_user_language(session, current_user.id, accept_language)
     lock_project_for_files(session, project_id)
     verify_project_ownership(project_id, current_user, session)
     if parent_id:
@@ -1685,7 +2049,12 @@ def upload_drafts(
             raise APIException(error_code=ErrorCode.VALIDATION_ERROR, status_code=400) from None
         target_folder = session.get(File, parent_id)
     else:
-        target_folder = _ensure_draft_folder(session, project_id, commit=False)
+        target_folder = _ensure_draft_folder(
+            session,
+            project_id,
+            commit=False,
+            fallback_lang=resolved_lang,
+        )
 
     created_files: list[File] = []
     errors: list[str] = []
@@ -1757,7 +2126,7 @@ def upload_drafts(
 
             # 4f. Build chapters and create files
             base_title = os.path.splitext(upload_file.filename)[0]
-            chapters = _build_draft_chapters(base_title, content)
+            chapters = _build_draft_chapters(base_title, content, lang=resolved_lang)
             pending_drafts: list[File] = []
 
             for chapter_title, chapter_content, ordering_number, chapter_number in chapters:
@@ -1792,7 +2161,10 @@ def upload_drafts(
 
         except (UnicodeDecodeError, ValueError) as e:
             logger.warning(f"Validation error processing upload file {getattr(upload_file, 'filename', '?')}: {e}")
-            errors.append(f"{getattr(upload_file, 'filename', '未知文件')}: {ErrorCode.VALIDATION_ERROR}")
+            unknown_label = get_message("unknown_file", resolved_lang)
+            errors.append(
+                f"{getattr(upload_file, 'filename', None) or unknown_label}: {ErrorCode.VALIDATION_ERROR}"
+            )
             continue
         except Exception:
             session.rollback()
@@ -1817,7 +2189,10 @@ def upload_drafts(
         for created_file in created_files:
             version_service.create_initial_version(session, created_file)
         session.flush()
-        file_responses = [FileResponse.model_validate(f) for f in created_files]
+        file_responses = [
+            _build_file_response(f, include_content=include_content)
+            for f in created_files
+        ]
     session.commit()
 
     return UploadDraftsResponse(

@@ -66,7 +66,7 @@ describe('app language handoff from zenstory.ai', () => {
 
     localStorage.clear();
     browserLanguages(['zh-TW', 'en']);
-    expect(await languageAt('/register')).toBe('zh');
+    expect(await languageAt('/register')).toBe('zh-TW');
 
     localStorage.clear();
     browserLanguages(['fr', 'zh-CN']);
@@ -74,7 +74,7 @@ describe('app language handoff from zenstory.ai', () => {
 
     localStorage.clear();
     browserLanguages(['zh-TW']);
-    expect(await languageAt('/register')).toBe('zh');
+    expect(await languageAt('/register')).toBe('zh-TW');
   });
 
   it('falls back to English for unsupported browser languages while keeping Chinese for crawlers', async () => {
@@ -83,6 +83,10 @@ describe('app language handoff from zenstory.ai', () => {
 
     localStorage.clear();
     browserLanguages(['ja']);
+    expect(await languageAt('/')).toBe('ja');
+
+    localStorage.clear();
+    browserLanguages(['de-DE']);
     expect(await languageAt('/')).toBe('en');
 
     localStorage.clear();
@@ -107,5 +111,18 @@ describe('app language handoff from zenstory.ai', () => {
 
     browserLanguages(['ja']);
     expect(await languageAt('/dashboard')).toBe('zh');
+  });
+
+  it('safely falls back retired ru query, stored preference, and browser languages to en', async () => {
+    browserLanguages(['ru-RU', 'ru']);
+    expect(await languageAt('/?lang=ru')).toBe('en');
+
+    localStorage.setItem('zenstory-language', 'ru');
+    browserLanguages(['ru-RU', 'ru']);
+    expect(await languageAt('/dashboard')).toBe('en');
+
+    localStorage.clear();
+    browserLanguages(['ru-RU', 'ru']);
+    expect(await languageAt('/login')).toBe('en');
   });
 });

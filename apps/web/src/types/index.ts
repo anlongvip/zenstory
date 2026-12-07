@@ -57,6 +57,8 @@ export interface File {
   parent_id: string | null;
   order: number;
   file_metadata: string | null; // JSON string
+  /** Monotonic server optimistic-concurrency revision (>= 1 when provided by backend). */
+  revision?: number;
   created_at: string;
   updated_at: string;
   /**
@@ -79,6 +81,8 @@ export interface FileEditOutcome {
   partialSuccess: boolean;
   allFailed: boolean;
   warnings: string[];
+  /** Present on slim SSE `file_edit_end` payloads when full before/after text is omitted. */
+  contentChanged?: boolean;
 }
 
 /**
@@ -90,6 +94,7 @@ export interface FileTreeNode {
   file_type: string;
   parent_id: string | null;
   order: number;
+  revision?: number;
   content?: string;
   metadata: Record<string, unknown> | null;
   children: FileTreeNode[];
@@ -261,6 +266,7 @@ export type IterationExhaustedLayer = "collaboration" | "tool_call" | "empty_fil
 export interface IterationExhaustedFiles {
   unfinishedFiles?: string[];
   rolledBackFiles?: string[];
+  savedFiles?: boolean;
 }
 
 export interface SSEIterationExhaustedData {
@@ -273,6 +279,7 @@ export interface SSEIterationExhaustedData {
   limit?: string;
   unfinished_files?: { id?: string; title?: string }[];
   rolled_back_files?: { id?: string; title?: string }[];
+  saved_files?: boolean;
 }
 
 export interface SSEWorkflowStoppedData {
@@ -391,6 +398,8 @@ export interface RollbackResponse {
   version_quota_exceeded: boolean;
   /** The chat edit card this undo came from was marked undone (absent on older servers). */
   undo_recorded?: boolean;
+  /** New monotonic file revision after rollback (absent on older servers). */
+  revision?: number | null;
 }
 
 /** Immutable provenance required to undo one specific AI file edit. */

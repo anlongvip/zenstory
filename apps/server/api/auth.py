@@ -1,13 +1,13 @@
 """
 Authentication API endpoints
 """
-import asyncio
 import logging
 import os
 from datetime import datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Request, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.security import OAuth2PasswordRequestForm
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_serializer, field_validator
 from sqlalchemy import delete, or_
@@ -17,7 +17,7 @@ from sqlmodel import Session, select
 from config.datetime_utils import normalize_datetime_to_utc, utcnow
 from core.error_codes import ErrorCode
 from core.error_handler import APIException
-from core.i18n import get_accept_language
+from core.i18n import get_accept_language, resolve_accept_language
 from core.messages import get_message
 from database import get_session
 from middleware.rate_limit import check_rate_limit, get_client_ip
@@ -359,33 +359,37 @@ async def register(
     # Before any lookup, so the answer does not depend on whether the address is taken.
     ensure_registration_email_allowed(normalized_email, entry="register")
 
-    # A chosen username must be free; otherwise derive one from the email prefix.
-    if request.username is not None:
-        existing_user = session.exec(
-            select(User).where(User.username == request.username)
-        ).first()
-        if existing_user:
-            raise APIException(
-                error_code=ErrorCode.AUTH_USERNAME_EXISTS,
-                status_code=status.HTTP_400_BAD_REQUEST
-            )
-        username = request.username
-    else:
-        username = unique_username(session, normalized_email.split("@")[0])
+    def _validate_and_reserve_username() -> str:
+        # A chosen username must be free; otherwise derive one from the email prefix.
+        if request.username is not None:
+            existing_user = session.exec(
+                select(User).where(User.username == request.username)
+            ).first()
+            if existing_user:
+                raise APIException(
+                    error_code=ErrorCode.AUTH_USERNAME_EXISTS,
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                )
+            resolved_username = request.username
+        else:
+            resolved_username = unique_username(session, normalized_email.split("@")[0])
 
-    # Check if email already exists
-    existing_email = session.exec(
-        select(User).where(email_identity_matches(User.email, normalized_email))
-    ).first()
-    if existing_email:
-        raise APIException(
-            error_code=ErrorCode.AUTH_EMAIL_EXISTS,
-            status_code=status.HTTP_400_BAD_REQUEST
-        )
+        # Check if email already exists
+        existing_email = session.exec(
+            select(User).where(email_identity_matches(User.email, normalized_email))
+        ).first()
+        if existing_email:
+            raise APIException(
+                error_code=ErrorCode.AUTH_EMAIL_EXISTS,
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+        return resolved_username
+
+    username = await run_in_threadpool(_validate_and_reserve_username)
 
     # Create new user with email_verified=False
     # bcrypt is CPU-bound (~0.3s); keep it off the event loop.
-    hashed_password = await asyncio.to_thread(hash_password, request.password)
+    hashed_password = await run_in_threadpool(hash_password, request.password)
     new_user = User(
         username=username,
         email=normalized_email,
@@ -396,43 +400,54 @@ async def register(
     session.add(new_user)
     # Reserve uniqueness before sending, but keep a rejected recipient out of
     # the database and avoid committing any subscription side effects.
-    await asyncio.to_thread(session.flush)
+    await run_in_threadpool(session.flush)
     try:
         # An abandoned correction may have left code/cooldown under this address.
         # Keep the unique reservation until no former owner code can verify it.
         await clear_registration_verification(normalized_email)
     except Exception:
-        session.rollback()
+        await run_in_threadpool(session.rollback)
         raise APIException(error_code=ErrorCode.AUTH_RESEND_FAILED, status_code=503) from None
+    explicit_language = (
+        request.language.strip()
+        if "language" in request.model_fields_set and isinstance(request.language, str) and request.language.strip()
+        else None
+    )
+    resolved_language = explicit_language or _accept_language or "zh"
     try:
-        success, error = await send_verification_code(normalized_email, language=request.language or "zh")
+        success, error = await send_verification_code(normalized_email, language=resolved_language)
     except InvalidRecipientError:
-        session.rollback()
+        await run_in_threadpool(session.rollback)
         raise APIException(error_code=ErrorCode.AUTH_EMAIL_UNDELIVERABLE, status_code=400) from None
-    from services.first_work_service import enroll_new_user
-    enroll_new_user(session, new_user)
-    set_ui_language(session, new_user.id, request.language)
-    session.commit()
-    session.refresh(new_user)
 
-    try:
-        _ensure_user_free_subscription_and_quota(
-            session=session,
-            user_id=new_user.id,
-            source="registration",
-        )
-    except Exception as e:
-        # Recover failed SQL before logging expired attributes or continuing signup.
-        session.rollback()
-        # Log but don't fail registration
-        log_with_context(
-            logger,
-            logging.WARNING,
-            "Failed to bootstrap subscription/quota for new user",
-            user_id=new_user.id,
-            error=str(e),
-            error_type=type(e).__name__,
-        )
+    def _finalize_registration() -> None:
+        from services.first_work_service import enroll_new_user
+
+        enroll_new_user(session, new_user)
+        set_ui_language(session, new_user.id, resolved_language)
+        session.commit()
+        session.refresh(new_user)
+
+        try:
+            _ensure_user_free_subscription_and_quota(
+                session=session,
+                user_id=new_user.id,
+                source="registration",
+            )
+        except Exception as e:
+            # Recover failed SQL before logging expired attributes or continuing signup.
+            session.rollback()
+            # Log but don't fail registration
+            log_with_context(
+                logger,
+                logging.WARNING,
+                "Failed to bootstrap subscription/quota for new user",
+                user_id=new_user.id,
+                error=str(e),
+                error_type=type(e).__name__,
+            )
+
+    await run_in_threadpool(_finalize_registration)
 
     if not success:
         # Keep registration successful to avoid "account created but API failed" inconsistency.
@@ -447,7 +462,8 @@ async def register(
         )
 
     # Activation milestone: signup completed.
-    activation_event_service.record_once_best_effort(
+    await run_in_threadpool(
+        activation_event_service.record_once_best_effort,
         session,
         user_id=new_user.id,
         event_name=ACTIVATION_EVENT_SIGNUP_SUCCESS,
@@ -472,24 +488,32 @@ async def change_registration_email(
     session: Session = Depends(get_session),
 ):
     if _is_auth_rate_limit_enabled():
-        await asyncio.to_thread(
+        await run_in_threadpool(
             _enforce_auth_rate_limit, http_request=http_request, key="registration_email_ip",
             max_requests=10, window_seconds=600, endpoint="registration-email",
         )
-        await asyncio.to_thread(
+        await run_in_threadpool(
             _enforce_auth_rate_limit,
             http_request=http_request, key=f"registration_email:{normalize_email_identity(str(request.email))}",
             max_requests=5, window_seconds=600, endpoint="registration-email", include_client_ip=False,
         )
+    explicit_language = (
+        request.language.strip()
+        if "language" in request.model_fields_set and isinstance(request.language, str) and request.language.strip()
+        else None
+    )
+    resolved_language = explicit_language or resolve_accept_language(
+        http_request.headers.get("accept-language")
+    )
     corrected = await correct_registration_email(
         session, email=str(request.email), password=request.password,
-        new_email=str(request.new_email), language=request.language,
+        new_email=str(request.new_email), language=resolved_language,
     )
     return {"email": corrected, "verification_sent": True}
 
 
 @router.post("/login", response_model=LoginResponse)
-async def login(
+def login(
     http_request: Request,
     form_data: OAuth2PasswordRequestForm = Depends(),
     session: Session = Depends(get_session),
@@ -550,9 +574,7 @@ async def login(
         )
     ).first()
 
-    password_ok = bool(user) and await asyncio.to_thread(
-        verify_password, form_data.password, user.hashed_password
-    )
+    password_ok = bool(user) and verify_password(form_data.password, user.hashed_password)
     if not user or not password_ok:
         log_with_context(
             logger,
@@ -864,7 +886,7 @@ def _user_response(session: Session, user: User) -> UserResponse:
 
 
 @router.get("/me", response_model=UserResponse)
-async def get_current_user_info(
+def get_current_user_info(
     current_user: User = Depends(get_current_active_user),
     session: Session = Depends(get_session),
 ):
@@ -874,7 +896,7 @@ async def get_current_user_info(
     - Requires authentication
     - Returns current user profile
     """
-    return await asyncio.to_thread(_user_response, session, current_user)
+    return _user_response(session, current_user)
 
 
 @router.put("/me", response_model=UserResponse)
@@ -994,28 +1016,37 @@ async def request_password_reset(
     """
     normalized_email = normalize_email_identity(str(request.email))
     if _is_auth_rate_limit_enabled():
-        _enforce_auth_rate_limit(
-            http_request=http_request,
-            key="auth_password_reset_request_ip",
-            max_requests=_safe_int_from_env("AUTH_PASSWORD_RESET_IP_PER_10_MIN", 5, minimum=1),
-            window_seconds=600,
-            endpoint="password_reset_request",
-            error_code=ErrorCode.AUTH_PASSWORD_RESET_TOO_MANY_REQUESTS,
-        )
-        _enforce_auth_rate_limit(
-            http_request=http_request,
-            key=f"auth_password_reset_request_email:{normalized_email}",
-            max_requests=_safe_int_from_env("AUTH_PASSWORD_RESET_EMAIL_PER_HOUR", 3, minimum=1),
-            window_seconds=3600,
-            endpoint="password_reset_request",
-            include_client_ip=False,
-            error_code=ErrorCode.AUTH_PASSWORD_RESET_TOO_MANY_REQUESTS,
-        )
+        def _enforce_reset_request_limits() -> None:
+            _enforce_auth_rate_limit(
+                http_request=http_request,
+                key="auth_password_reset_request_ip",
+                max_requests=_safe_int_from_env("AUTH_PASSWORD_RESET_IP_PER_10_MIN", 5, minimum=1),
+                window_seconds=600,
+                endpoint="password_reset_request",
+                error_code=ErrorCode.AUTH_PASSWORD_RESET_TOO_MANY_REQUESTS,
+            )
+            _enforce_auth_rate_limit(
+                http_request=http_request,
+                key=f"auth_password_reset_request_email:{normalized_email}",
+                max_requests=_safe_int_from_env("AUTH_PASSWORD_RESET_EMAIL_PER_HOUR", 3, minimum=1),
+                window_seconds=3600,
+                endpoint="password_reset_request",
+                include_client_ip=False,
+                error_code=ErrorCode.AUTH_PASSWORD_RESET_TOO_MANY_REQUESTS,
+            )
 
+        await run_in_threadpool(_enforce_reset_request_limits)
+
+    explicit_language = (
+        request.language.strip()
+        if "language" in request.model_fields_set and isinstance(request.language, str) and request.language.strip()
+        else None
+    )
+    resolved_language = explicit_language or accept_language
     await password_reset_service.request_reset(
         session,
         normalized_email,
-        request.language or accept_language,
+        resolved_language,
         background_tasks,
     )
     return {
@@ -1039,7 +1070,8 @@ async def confirm_password_reset(
     rejected); the user then logs in with the new password.
     """
     if _is_auth_rate_limit_enabled():
-        _enforce_auth_rate_limit(
+        await run_in_threadpool(
+            _enforce_auth_rate_limit,
             http_request=http_request,
             key="auth_password_reset_confirm_ip",
             max_requests=_safe_int_from_env("AUTH_PASSWORD_RESET_CONFIRM_IP_PER_10_MIN", 20, minimum=1),

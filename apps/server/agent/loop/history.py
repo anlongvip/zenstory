@@ -621,17 +621,49 @@ def slim_client_tool_result(tool_name: str, data: Any) -> Any:
     return data
 
 
-def client_tool_calls(raw: str | None) -> str | None:
-    """发给浏览器的 tool_calls：去掉 read_files / search_files / query_files 与 parallel_execute 中前端不展示的正文载荷。
+_CLIENT_HEAVY_ARGUMENT_KEYS: frozenset[str] = frozenset(
+    {
+        "edits",
+        "content",
+        "old_text",
+        "new_text",
+        "replacements",
+    }
+)
+_CLIENT_TOOL_CALL_FAST_TOKENS: tuple[str, ...] = (
+    '"read_files"',
+    '"search_files"',
+    '"query_files"',
+    '"parallel_execute"',
+    '"edits"',
+    '"content"',
+    '"old_text"',
+    '"new_text"',
+    '"replacements"',
+)
 
-    未命中目标工具或无需瘦身时原样返回同一个字符串，不改写数据库记录。
+
+def _slim_client_tool_arguments(arguments: Any) -> tuple[Any, bool]:
+    """Strip bulky text-body keys from wire ``arguments`` while preserving all metadata keys."""
+    if not isinstance(arguments, dict):
+        return arguments, False
+    if not any(key in arguments for key in _CLIENT_HEAVY_ARGUMENT_KEYS):
+        return arguments, False
+    return (
+        {key: value for key, value in arguments.items() if key not in _CLIENT_HEAVY_ARGUMENT_KEYS},
+        True,
+    )
+
+
+def client_tool_calls(raw: str | None) -> str | None:
+    """发给浏览器的 tool_calls：
+    - 去掉 read_files / search_files / query_files 与 parallel_execute 结果中前端不展示的正文载荷；
+    - 去掉 arguments 中的大段文本体（edits / content / old_text / new_text / replacements），
+      保留全部轻量元数据键（id / file_id / title / file_type / chapter / query / path 等）。
+
+    未命中目标工具或无需瘦身时原样返回同一个字符串，不改写数据库记录，也不影响模型冷回放与撤销。
     """
-    if not raw or (
-        '"read_files"' not in raw
-        and '"search_files"' not in raw
-        and '"query_files"' not in raw
-        and '"parallel_execute"' not in raw
-    ):
+    if not raw or not any(token in raw for token in _CLIENT_TOOL_CALL_FAST_TOKENS):
         return raw
     calls = _parse_json(raw)
     if not isinstance(calls, list):
@@ -640,9 +672,12 @@ def client_tool_calls(raw: str | None) -> str | None:
     changed = False
     projected: list[Any] = []
     for call in calls:
+        if not isinstance(call, dict):
+            projected.append(call)
+            continue
+        slim_call: dict[str, Any] | None = None
         if (
-            isinstance(call, dict)
-            and call.get("name") in (*_FILE_QUERY_TOOL_NAMES, "parallel_execute")
+            call.get("name") in (*_FILE_QUERY_TOOL_NAMES, "parallel_execute")
             and "result" in call
         ):
             original_result = call["result"]
@@ -650,37 +685,90 @@ def client_tool_calls(raw: str | None) -> str | None:
             if slim_result is not original_result:
                 slim_call = dict(call)
                 slim_call["result"] = slim_result
-                projected.append(slim_call)
-                changed = True
-                continue
-        projected.append(call)
+        if "arguments" in call:
+            original_args = call["arguments"]
+            slim_args, args_changed = _slim_client_tool_arguments(original_args)
+            if args_changed:
+                if slim_call is None:
+                    slim_call = dict(call)
+                slim_call["arguments"] = slim_args
+        if slim_call is not None:
+            projected.append(slim_call)
+            changed = True
+        else:
+            projected.append(call)
 
     if not changed:
         return raw
     return json.dumps(projected, ensure_ascii=False)
 
 
-def client_message_metadata(raw: str | None) -> str | None:
+def client_message_metadata(
+    raw: str | None,
+    *,
+    include_thinking: bool = True,
+) -> str | None:
     """发给浏览器的 message_metadata：
     - LLM 摘要压缩点：去掉只给模型回放的作者原话（``kept_author_messages``，可达上万 token，前端不用）；
     - Stage 1 ``tool_archive`` 压缩记录：仅用于服务端跨轮回放，无前端展示摘要，移除 ``compaction`` 键；
+    - ``include_thinking=False`` 时：将 ``display_events`` 里非空的 ``thinking_content`` 块投影为轻量占位
+      （``content=""`` + ``has_content=True`` + ``char_count``），其余字段保留，且绝不改动原库数据。
     其余行原样返回同一个字符串。
     """
-    if not raw or (
-        '"kept_author_messages"' not in raw
-        and f'"{COMPACTION_MODE_TOOL_ARCHIVE}"' not in raw
-    ):
+    if not raw:
+        return raw
+    needs_compaction_check = (
+        '"kept_author_messages"' in raw
+        or f'"{COMPACTION_MODE_TOOL_ARCHIVE}"' in raw
+    )
+    needs_thinking_strip = not include_thinking and '"thinking_content"' in raw
+    if not needs_compaction_check and not needs_thinking_strip:
         return raw
     payload = _parse_json(raw)
-    compaction = payload.get("compaction") if isinstance(payload, dict) else None
-    if not isinstance(compaction, dict):
+    if not isinstance(payload, dict):
         return raw
-    if compaction.get("mode") == COMPACTION_MODE_TOOL_ARCHIVE:
-        cleaned = {key: value for key, value in payload.items() if key != "compaction"}
-        return json.dumps(cleaned, ensure_ascii=False)
-    if "kept_author_messages" not in compaction:
+
+    changed = False
+    if needs_compaction_check:
+        compaction = payload.get("compaction")
+        if isinstance(compaction, dict):
+            if compaction.get("mode") == COMPACTION_MODE_TOOL_ARCHIVE:
+                payload = {key: value for key, value in payload.items() if key != "compaction"}
+                changed = True
+            elif "kept_author_messages" in compaction:
+                payload = dict(payload)
+                payload["compaction"] = {
+                    key: value for key, value in compaction.items() if key != "kept_author_messages"
+                }
+                changed = True
+
+    if needs_thinking_strip:
+        display_events = payload.get("display_events")
+        if isinstance(display_events, list):
+            events_changed = False
+            projected_events: list[Any] = []
+            for ev in display_events:
+                if isinstance(ev, dict) and ev.get("type") == "thinking_content":
+                    text = ev.get("content")
+                    if isinstance(text, str) and text:
+                        projected_events.append(
+                            {
+                                **ev,
+                                "content": "",
+                                "has_content": True,
+                                "char_count": len(text),
+                            }
+                        )
+                        events_changed = True
+                        continue
+                projected_events.append(ev)
+            if events_changed:
+                payload = dict(payload)
+                payload["display_events"] = projected_events
+                changed = True
+
+    if not changed:
         return raw
-    payload["compaction"] = {key: value for key, value in compaction.items() if key != "kept_author_messages"}
     return json.dumps(payload, ensure_ascii=False)
 
 

@@ -261,8 +261,13 @@ describe('agentApi', () => {
       ).toBe('ERR_AGENT_NO_PROGRESS')
     })
 
-    it('keeps code-based copy in the English UI (server explanations are Chinese only)', () => {
+    it('keeps code-based copy in non-Simplified UI including zh-TW (server explanations are Simplified Chinese only)', () => {
       expect(selectStreamErrorMessage(noProgress, 'en')).toBe('ERR_AGENT_TOOL_FAILURE_LIMIT')
+      expect(selectStreamErrorMessage(noProgress, 'zh-TW')).toBe('ERR_AGENT_TOOL_FAILURE_LIMIT')
+      expect(selectStreamErrorMessage(noProgress, 'zh-HK')).toBe('ERR_AGENT_TOOL_FAILURE_LIMIT')
+      expect(selectStreamErrorMessage(noProgress, 'zh-Hant')).toBe('ERR_AGENT_TOOL_FAILURE_LIMIT')
+      expect(selectStreamErrorMessage(noProgress, 'ja')).toBe('ERR_AGENT_TOOL_FAILURE_LIMIT')
+      expect(selectStreamErrorMessage(noProgress, 'ko')).toBe('ERR_AGENT_TOOL_FAILURE_LIMIT')
     })
 
     it('never surfaces raw messages for other error codes', () => {
@@ -842,6 +847,47 @@ describe('agentApi', () => {
           warnings: [],
         }
       )
+    })
+
+    it('passes contentChanged on slim file_edit_end payloads and created_at on done', async () => {
+      const onFileEditEnd = vi.fn()
+      const onDone = vi.fn()
+      const mockStream = createMockStream([
+        'event: file_edit_end\ndata: {"file_id":"file-2","edits_applied":1,"content_changed":true,"file_type":"draft","title":"Chapter 2"}\n\n',
+        'event: done\ndata: {"assistant_message_id":"msg-99","created_at":"2026-12-06T03:00:00Z","session_id":"sess-9"}\n\n',
+      ])
+
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        body: mockStream,
+      }))
+
+      await runStream(
+        { project_id: 'test-project', message: 'test' },
+        { onFileEditEnd, onDone }
+      )
+
+      expect(onFileEditEnd).toHaveBeenCalledWith(
+        'file-2',
+        1,
+        undefined,
+        undefined,
+        'draft',
+        'Chapter 2',
+        {
+          failedCount: 0,
+          partialSuccess: false,
+          allFailed: false,
+          warnings: [],
+          contentChanged: true,
+        }
+      )
+      expect(onDone).toHaveBeenCalledWith({
+        assistant_message_id: 'msg-99',
+        created_at: '2026-12-06T03:00:00Z',
+        session_id: 'sess-9',
+      })
     })
 
     it('handles abort signal correctly', async () => {

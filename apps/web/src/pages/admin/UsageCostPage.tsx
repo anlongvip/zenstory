@@ -3,7 +3,7 @@ import { useIsFetching, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router-dom";
 import { RefreshCw } from "lucide-react";
-import { AdminPageState, AdminSelect } from "../../components/admin";
+import { AdminDataTable, AdminPageState, AdminPagination, AdminSelect } from "../../components/admin";
 import { AdminSegmented } from "../../components/admin/AdminSegmented";
 import { Button } from "../../components/ui/Button";
 import { Modal } from "../../components/ui/Modal";
@@ -27,6 +27,7 @@ import {
 import { parseUTCDate } from "../../lib/dateUtils";
 import { formatCny } from "../../lib/formatCny";
 import { getLocaleCode } from "../../lib/i18n-helpers";
+import { getNumberFormat } from "../../lib/intlCache";
 
 const PAGE_SIZE = 20;
 const WINDOWS: UsageWindow[] = ["today", "yesterday", "7d"];
@@ -81,8 +82,8 @@ function SourceTable({ rows }: { rows: UsageSourceRow[] }) {
           {rows.map((row) => (
             <tr key={row.source} className="border-b border-[hsl(var(--separator-color))] last:border-0">
               <td className={cellClass}>{t(`usage.sources.${row.source}`, row.source)}</td>
-              <td className={numberCellClass}>{row.calls.toLocaleString(locale)}</td>
-              <td className={numberCellClass}>{totalTokens(row).toLocaleString(locale)}</td>
+              <td className={numberCellClass}>{getNumberFormat(locale).format(row.calls)}</td>
+              <td className={numberCellClass}>{getNumberFormat(locale).format(totalTokens(row))}</td>
               <td className={numberCellClass}>{formatCny(row.cost_cny, locale)}</td>
             </tr>
           ))}
@@ -115,9 +116,9 @@ function DailyTable({ rows, showUsers }: { rows: UsageDailyRow[]; showUsers?: bo
             return (
               <tr key={row.date} className="border-b border-[hsl(var(--separator-color))] last:border-0">
                 <td className={`${cellClass} whitespace-nowrap tabular-nums`}>{row.date}</td>
-                {showUsers && <td className={numberCellClass}>{(row.users ?? 0).toLocaleString(locale)}</td>}
-                <td className={numberCellClass}>{row.calls.toLocaleString(locale)}</td>
-                <td className={numberCellClass}>{totalTokens(row).toLocaleString(locale)}</td>
+                {showUsers && <td className={numberCellClass}>{getNumberFormat(locale).format(row.users ?? 0)}</td>}
+                <td className={numberCellClass}>{getNumberFormat(locale).format(row.calls)}</td>
+                <td className={numberCellClass}>{getNumberFormat(locale).format(totalTokens(row))}</td>
                 <td className={cellClass}>
                   <div className="flex items-center gap-2">
                     <div className="h-2 flex-1 overflow-hidden rounded-full bg-[hsl(var(--bg-tertiary))]">
@@ -143,13 +144,13 @@ function DailyTable({ rows, showUsers }: { rows: UsageDailyRow[]; showUsers?: bo
 /** "850 ms" under a second, "12.3 s" above; N/A without samples (never 0). */
 function formatMs(value: number | null, locale: string, na: string): string {
   if (value === null) return na;
-  if (value < 1000) return `${value.toLocaleString(locale)} ms`;
-  return `${(value / 1000).toLocaleString(locale, { maximumFractionDigits: 1 })} s`;
+  if (value < 1000) return `${getNumberFormat(locale).format(value)} ms`;
+  return `${getNumberFormat(locale, { maximumFractionDigits: 1 }).format(value / 1000)} s`;
 }
 
 function formatPercent(value: number | null, locale: string, na: string): string {
   if (value === null) return na;
-  return value.toLocaleString(locale, { style: "percent", maximumFractionDigits: 1 });
+  return getNumberFormat(locale, { style: "percent", maximumFractionDigits: 1 }).format(value);
 }
 
 function DistributionCell({ value }: { value: UsageDistribution }) {
@@ -169,21 +170,22 @@ function ModelMetricsTableRow({ label, row, emphasis }: { label: string; row: Mo
   const locale = getLocaleCode();
   const na = t("usage.models.na");
   const finished = row.success + row.error + row.timeout;
+  const intFmt = getNumberFormat(locale);
   const rate = row.success_rate === null
     ? na
-    : row.success_rate.toLocaleString(locale, { style: "percent", maximumFractionDigits: 1 });
+    : getNumberFormat(locale, { style: "percent", maximumFractionDigits: 1 }).format(row.success_rate);
   return (
     <tr className={`border-b border-[hsl(var(--separator-color))] last:border-0 ${emphasis ? "font-semibold" : ""}`}>
       <td className={`${metricCellClass} whitespace-nowrap`}>{label}</td>
-      <td className={metricNumberCellClass}>{row.attempts.toLocaleString(locale)}</td>
+      <td className={metricNumberCellClass}>{intFmt.format(row.attempts)}</td>
       <td className={metricNumberCellClass}>
         <div>{rate}</div>
         <div className="text-xs font-normal text-[hsl(var(--text-secondary))]">
-          {t("usage.models.rateDetail", { success: row.success.toLocaleString(locale), finished: finished.toLocaleString(locale) })}
+          {t("usage.models.rateDetail", { success: intFmt.format(row.success), finished: intFmt.format(finished) })}
         </div>
       </td>
       <td className={`${metricNumberCellClass} whitespace-nowrap`}>
-        {[row.error, row.timeout, row.cancelled, row.not_recorded].map((count) => count.toLocaleString(locale)).join(" / ")}
+        {[row.error, row.timeout, row.cancelled, row.not_recorded].map((count) => intFmt.format(count)).join(" / ")}
       </td>
       <DistributionCell value={row.latency_ms} />
       <DistributionCell value={row.ttft_ms} />
@@ -191,12 +193,12 @@ function ModelMetricsTableRow({ label, row, emphasis }: { label: string; row: Mo
         <div className="whitespace-nowrap">
           {row.decode_tps.value === null
             ? na
-            : t("usage.models.tokensPerSecond", { value: row.decode_tps.value.toLocaleString(locale, { maximumFractionDigits: 1 }) })}
+            : t("usage.models.tokensPerSecond", { value: getNumberFormat(locale, { maximumFractionDigits: 1 }).format(row.decode_tps.value) })}
         </div>
         <div className="text-xs font-normal text-[hsl(var(--text-secondary))]">{t("usage.models.samples", { count: row.decode_tps.samples })}</div>
       </td>
       <td className={`${metricNumberCellClass} whitespace-nowrap`}>
-        {(row.cache_hit_tokens + row.cache_miss_tokens).toLocaleString(locale)} / {row.output_tokens.toLocaleString(locale)}
+        {intFmt.format(row.cache_hit_tokens + row.cache_miss_tokens)} / {intFmt.format(row.output_tokens)}
       </td>
       <td className={metricNumberCellClass}>{formatCny(row.cost_cny, locale)}</td>
     </tr>
@@ -304,7 +306,7 @@ function StageLatencyDeviceTable({
               return (
                 <tr key={key} className="border-b border-[hsl(var(--separator-color))] last:border-0">
                   <td className={`${metricCellClass} whitespace-nowrap`}>{t(`usage.stageLatency.devices.${key}`)}</td>
-                  <td className={metricNumberCellClass}>{row.rounds.toLocaleString(locale)}</td>
+                  <td className={metricNumberCellClass}>{getNumberFormat(locale).format(row.rounds)}</td>
                   <td className={`${metricNumberCellClass} whitespace-nowrap`}>
                     {formatMs(row.first_output_ms.p50, locale, na)} / {formatMs(row.first_output_ms.p95, locale, na)}
                   </td>
@@ -754,67 +756,51 @@ export default function UsageCostPage() {
           emptyText={t("usage.noUsers")}
           onRetry={() => void users.refetch()}
         >
-          <>
-            <div className="space-y-3 lg:hidden">
-              {rows.map((row) => <UserCard key={row.user_id} row={row} onOpen={openUser} />)}
-            </div>
-            <div className="hidden lg:block admin-table-shell overflow-x-auto" tabIndex={0} role="region" aria-label={t("usage.byUser")}>
-              <table className="w-full text-[hsl(var(--text-primary))]">
-                <thead>
-                  <tr className="border-b border-[hsl(var(--separator-color))]">
-                    <th className={headClass}>{t("usage.user")}</th>
-                    <th className={numberHeadClass}>{t("usage.calls")}</th>
-                    <th className={numberHeadClass}>{t("usage.cacheHit")}</th>
-                    <th className={numberHeadClass}>{t("usage.cacheMiss")}</th>
-                    <th className={numberHeadClass}>{t("usage.output")}</th>
-                    <th className={numberHeadClass}>{t("usage.peak")}</th>
-                    <th className={numberHeadClass}>{t("usage.offpeak")}</th>
-                    <th className={numberHeadClass}>{t("usage.cost")}</th>
-                    <th className={headClass}>{t("usage.lastUsed")}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {rows.map((row) => (
-                    <tr key={row.user_id} className="border-b border-[hsl(var(--separator-color))] last:border-0">
-                      <td className={cellClass}>
-                        <button
-                          type="button"
-                          className="text-left text-[var(--admin-accent-text)] hover:underline"
-                          onClick={() => openUser(row)}
-                        >
-                          {row.username}
-                        </button>
-                        <div className="text-xs text-[hsl(var(--text-secondary))]">{row.email}</div>
-                      </td>
-                      <td className={numberCellClass}>{row.calls.toLocaleString(locale)}</td>
-                      <td className={numberCellClass}>{row.cache_hit_tokens.toLocaleString(locale)}</td>
-                      <td className={numberCellClass}>{row.cache_miss_tokens.toLocaleString(locale)}</td>
-                      <td className={numberCellClass}>{row.output_tokens.toLocaleString(locale)}</td>
-                      <td className={numberCellClass}>{formatCny(row.peak_cost_cny, locale)}</td>
-                      <td className={numberCellClass}>{formatCny(row.offpeak_cost_cny, locale)}</td>
-                      <td className={`${numberCellClass} font-semibold`}>{formatCny(row.cost_cny, locale)}</td>
-                      <td className={`${cellClass} whitespace-nowrap`}>{formatDate(row.last_used_at)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </>
+          <AdminDataTable
+            rows={rows}
+            rowKey={(row) => row.user_id}
+            tableClassName="w-full text-[hsl(var(--text-primary))]"
+            rowClassName="border-b border-[hsl(var(--separator-color))] last:border-0"
+            tableRegionLabel={t("usage.byUser")}
+            renderMobileCard={(row) => <UserCard row={row} onOpen={openUser} />}
+            columns={[
+              {
+                key: "user",
+                header: t("usage.user"),
+                headerClassName: headClass,
+                cellClassName: cellClass,
+                render: (row) => (
+                  <>
+                    <button type="button" className="text-left text-[var(--admin-accent-text)] hover:underline" onClick={() => openUser(row)}>
+                      {row.username}
+                    </button>
+                    <div className="text-xs text-[hsl(var(--text-secondary))]">{row.email}</div>
+                  </>
+                ),
+              },
+              { key: "calls", header: t("usage.calls"), headerClassName: numberHeadClass, cellClassName: numberCellClass, render: (row) => row.calls.toLocaleString(locale) },
+              { key: "hit", header: t("usage.cacheHit"), headerClassName: numberHeadClass, cellClassName: numberCellClass, render: (row) => row.cache_hit_tokens.toLocaleString(locale) },
+              { key: "miss", header: t("usage.cacheMiss"), headerClassName: numberHeadClass, cellClassName: numberCellClass, render: (row) => row.cache_miss_tokens.toLocaleString(locale) },
+              { key: "output", header: t("usage.output"), headerClassName: numberHeadClass, cellClassName: numberCellClass, render: (row) => row.output_tokens.toLocaleString(locale) },
+              { key: "peak", header: t("usage.peak"), headerClassName: numberHeadClass, cellClassName: numberCellClass, render: (row) => formatCny(row.peak_cost_cny, locale) },
+              { key: "offpeak", header: t("usage.offpeak"), headerClassName: numberHeadClass, cellClassName: numberCellClass, render: (row) => formatCny(row.offpeak_cost_cny, locale) },
+              { key: "cost", header: t("usage.cost"), headerClassName: numberHeadClass, cellClassName: `${numberCellClass} font-semibold`, render: (row) => formatCny(row.cost_cny, locale) },
+              { key: "lastUsed", header: t("usage.lastUsed"), headerClassName: headClass, cellClassName: `${cellClass} whitespace-nowrap`, render: (row) => formatDate(row.last_used_at) },
+            ]}
+          />
         </AdminPageState>
 
         {!users.isError && totalUsers > 0 && (
-          <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-[hsl(var(--text-secondary))]">
-            <span>{t("usage.totalUsers", { count: totalUsers })}</span>
-            <div className="flex items-center gap-3">
-              <Button type="button" variant="secondary" size="touch" disabled={page <= 1 || users.isFetching} onClick={() => setPage(page - 1)}>
-                {t("common:previous")}
-              </Button>
-              <span>{page} / {totalPages}</span>
-              <Button type="button" variant="secondary" size="touch" disabled={page >= totalPages || users.isFetching} onClick={() => setPage(page + 1)}>
-                {t("common:next")}
-              </Button>
-            </div>
-          </div>
+          <AdminPagination
+            page={page}
+            totalPages={totalPages}
+            alwaysShow
+            buttonStyle="compact"
+            summaryText={t("usage.totalUsers", { count: totalUsers })}
+            disabledPrev={users.isFetching}
+            disabledNext={users.isFetching}
+            onPageChange={setPage}
+          />
         )}
       </section>
 

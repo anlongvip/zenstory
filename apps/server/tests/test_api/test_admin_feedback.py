@@ -9,8 +9,8 @@ from sqlmodel import Session
 
 from api.admin.feedback import _resolve_existing_feedback_screenshot
 from models import User, UserFeedback
-from services.core.auth_service import hash_password
 from services.infra.upload_storage import StoredObject
+from tests._factories import make_user
 
 VALID_PNG_BYTES = (
     b"\x89PNG\r\n\x1a\n"
@@ -28,17 +28,7 @@ async def create_user(
     is_superuser: bool = False,
 ) -> User:
     """Create a user for tests."""
-    user = User(
-        username=username,
-        email=email,
-        hashed_password=hash_password(password),
-        email_verified=True,
-        is_active=True,
-        is_superuser=is_superuser,
-    )
-    db_session.add(user)
-    db_session.commit()
-    db_session.refresh(user)
+    user = make_user(db_session, username, email=email, password=password, is_superuser=is_superuser)
     return user
 
 
@@ -362,7 +352,9 @@ async def test_admin_feedback_update_status_not_found(client: AsyncClient, db_se
 
 
 @pytest.mark.integration
-async def test_admin_feedback_update_status_owner_not_found(client: AsyncClient, db_session: Session):
+async def test_admin_feedback_update_status_owner_not_found(
+    client: AsyncClient, db_session: Session, monkeypatch: pytest.MonkeyPatch
+):
     """Status update should return 404 when feedback owner is missing."""
     admin = await create_user(db_session, "admin_feedback_12", "admin_feedback_12@example.com", is_superuser=True)
     target_user = await create_user(db_session, "writer_feedback_12", "writer_feedback_12@example.com")
@@ -372,10 +364,16 @@ async def test_admin_feedback_update_status_owner_not_found(client: AsyncClient,
         issue_text="Status update owner missing",
         status="open",
     )
-    feedback.user_id = "missing-feedback-owner-for-status"
-    db_session.add(feedback)
-    db_session.commit()
     token = await login_user(client, admin.username)
+
+    orig_get = db_session.get
+
+    def _get_without_owner(entity, ident, *args, **kwargs):
+        if entity is User and ident == target_user.id:
+            return None
+        return orig_get(entity, ident, *args, **kwargs)
+
+    monkeypatch.setattr(db_session, "get", _get_without_owner)
 
     response = await client.patch(
         f"/api/admin/feedback/{feedback.id}/status",

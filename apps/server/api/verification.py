@@ -1,8 +1,8 @@
 """Email verification API endpoints"""
-import asyncio
 import logging
 
 from fastapi import APIRouter, Depends, Header, Query, status
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, EmailStr
 from sqlmodel import Session, select
 
@@ -76,7 +76,7 @@ async def verify_email(
     # Find user by email
     # A concurrent address correction must not allow an old code to verify
     # the new address. Acquire the same account lock off the event loop.
-    user = await asyncio.to_thread(lambda: session.exec(
+    user = await run_in_threadpool(lambda: session.exec(
         select(User).where(email_identity_matches(User.email, normalized_email)).with_for_update()
         .execution_options(populate_existing=True)
     ).first())
@@ -157,8 +157,11 @@ async def verify_email(
         )
     )
     # Persist verification, referral rewards and the refresh credential together.
-    session.commit()
-    session.refresh(user)
+    def _commit_and_refresh() -> None:
+        session.commit()
+        session.refresh(user)
+
+    await run_in_threadpool(_commit_and_refresh)
 
     log_with_context(
         logger,
@@ -182,7 +185,7 @@ async def verify_email(
             "email_verified": user.email_verified,
             "created_at": normalize_datetime_to_utc(user.created_at),
             "updated_at": normalize_datetime_to_utc(user.updated_at),
-            "ui_language": await asyncio.to_thread(get_ui_language, session, user.id),
+            "ui_language": await run_in_threadpool(get_ui_language, session, user.id),
         }
     }
 
@@ -214,11 +217,11 @@ async def resend_verification(
             return None, None
         return candidate_id, normalize_ui_language(get_ui_language(session, candidate_id))
 
-    pref_user_id, pref_account_lang = await asyncio.to_thread(_lookup_account_language_unlocked)
+    pref_user_id, pref_account_lang = await run_in_threadpool(_lookup_account_language_unlocked)
 
     # Keep address ownership stable until sending finishes. A correction must
     # invalidate this code before releasing the old unique email address.
-    user = await asyncio.to_thread(lambda: session.exec(
+    user = await run_in_threadpool(lambda: session.exec(
         select(User).where(email_identity_matches(User.email, normalized_email)).with_for_update()
         .execution_options(populate_existing=True)
     ).first())
@@ -239,7 +242,7 @@ async def resend_verification(
 
     # Unknown and verified addresses already returned the masked success above;
     # a pending account learns how long to wait instead of a generic failure.
-    remaining_cooldown = await asyncio.to_thread(get_remaining_cooldown, normalized_email)
+    remaining_cooldown = await run_in_threadpool(get_remaining_cooldown, normalized_email)
     if remaining_cooldown > 0:
         raise APIException(
             error_code=ErrorCode.AUTH_VERIFICATION_COOLDOWN,
@@ -284,7 +287,7 @@ async def resend_verification(
 
 
 @router.get("/check-verification")
-async def check_verification(
+def check_verification(
     email: EmailStr = Query(..., description="Email address to check"),
     session: Session = Depends(get_session)
 ):
@@ -320,9 +323,10 @@ async def check_verification(
             "verification_code_ttl_seconds": 0,
         }
 
-    # Synchronous Redis lookups; keep them off the event loop.
-    cooldown = await asyncio.to_thread(get_remaining_cooldown, normalized_email)
-    code_ttl = await asyncio.to_thread(get_code_ttl, normalized_email)
+    # Route is sync `def`, so FastAPI runs both the DB query and Redis lookups
+    # in the worker threadpool without blocking the event loop.
+    cooldown = get_remaining_cooldown(normalized_email)
+    code_ttl = get_code_ttl(normalized_email)
 
     return {
         "email": normalized_email,

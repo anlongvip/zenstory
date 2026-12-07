@@ -1,5 +1,6 @@
 import React from "react";
 import { useTranslation } from "react-i18next";
+import { getNumberFormat } from "../lib/intlCache";
 import type { ProjectProgress } from "../types";
 
 interface ProjectProgressLineProps {
@@ -9,13 +10,13 @@ interface ProjectProgressLineProps {
 
 /** "写到第几章 / 多少字", or a nudge when the outline is ready but nothing is written yet. */
 export const ProjectProgressLine: React.FC<ProjectProgressLineProps> = ({ progress, projectType }) => {
-  const { t, i18n } = useTranslation(["dashboard", "editor"]);
+  const { t, i18n } = useTranslation(["dashboard"]);
   if (!progress) return null;
 
   let label: string | null = null;
   if (progress.written_units > 0) {
     // "3.2万" / "32.5K": compact numbers in the UI language.
-    const compact = new Intl.NumberFormat(i18n.language || "zh", {
+    const compact = getNumberFormat(i18n.language || "zh", {
       notation: "compact",
       maximumFractionDigits: 1,
     }).format(progress.word_count);
@@ -39,7 +40,7 @@ export const ProjectProgressLine: React.FC<ProjectProgressLineProps> = ({ progre
       {progress.written_units > 0 ? (
         <span
           data-testid="project-progress-words"
-          title={t("editor:wordCountHint")}
+          title={t("dashboard:projectProgress.wordCountHint")}
           className="min-w-0 truncate"
         >
           {label}

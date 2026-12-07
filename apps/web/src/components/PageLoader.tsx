@@ -1,5 +1,18 @@
 import i18n from "i18next";
 import { Loader2 } from "../components/icons";
+import { resolveSupportedLocale, type LocaleLanguage } from "../lib/localeNamespaces";
+
+const FALLBACK_LOADING_LABELS: Record<LocaleLanguage, string> = {
+  zh: "加载中…",
+  "zh-TW": "載入中…",
+  en: "Loading…",
+  id: "Memuat…",
+  pt: "Carregando…",
+  es: "Cargando…",
+  ja: "読み込み中…",
+  ko: "불러오는 중…",
+  vi: "Đang tải…",
+};
 
 function resolveLoadingLabel(): string {
   if (i18n.isInitialized && i18n.hasLoadedNamespace("common")) {
@@ -23,7 +36,8 @@ function resolveLoadingLabel(): string {
     (typeof document !== "undefined" ? document.documentElement.lang : "") ||
     "";
 
-  return rawLang.trim().toLowerCase().startsWith("zh") ? "加载中…" : "Loading…";
+  const resolved = resolveSupportedLocale(rawLang) ?? "en";
+  return FALLBACK_LOADING_LABELS[resolved];
 }
 
 /**

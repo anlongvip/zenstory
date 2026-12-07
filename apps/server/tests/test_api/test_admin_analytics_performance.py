@@ -15,13 +15,13 @@ from sqlalchemy import create_engine, event, inspect, text
 from sqlmodel import Session, SQLModel
 
 import models  # noqa: F401
-from models import ChatMessage, ChatSession, File, FileVersion, Project, User, UserFeedback
+from models import ChatMessage, File, FileVersion, User, UserFeedback
 from models.points import PointsTransaction
-from services.core.auth_service import hash_password
 from services.infra import admin_analytics_cache
 from services.usage.admin_growth_service import get_growth_dashboard
 from services.usage.admin_stage_latency_service import get_stage_latency_metrics
 from services.usage.admin_ux_metrics_service import get_ux_health_dashboard
+from tests._factories import make_chat_session, make_project, make_user
 
 NOW = datetime(2026, 10, 7, 8, 0, tzinfo=UTC)
 SERVER_DIR = Path(__file__).resolve().parents[2]
@@ -31,19 +31,7 @@ UX_SUMMARY_REVISION = "20261124_000000"
 
 
 def _create_user(session: Session, name: str, *, admin: bool = False) -> User:
-    user = User(
-        username=name,
-        email=f"{name}@example.com",
-        hashed_password=hash_password("password123"),
-        email_verified=True,
-        is_active=True,
-        is_superuser=admin,
-        created_at=(NOW - timedelta(days=2)).replace(tzinfo=None),
-        updated_at=(NOW - timedelta(days=2)).replace(tzinfo=None),
-    )
-    session.add(user)
-    session.commit()
-    session.refresh(user)
+    user = make_user(session, name, email=f"{name}@example.com", is_superuser=admin, created_at=(NOW - timedelta(days=2)).replace(tzinfo=None), updated_at=(NOW - timedelta(days=2)).replace(tzinfo=None))
     return user
 
 
@@ -142,14 +130,8 @@ def test_admin_analytics_cache_disabled_without_redis_url(monkeypatch: pytest.Mo
 @pytest.mark.integration
 def test_ux_health_query_budget_and_tool_calls_decoupling(db_session: Session):
     writer = _create_user(db_session, "perf_ux_writer")
-    project = Project(name="Perf Novel", owner_id=writer.id)
-    db_session.add(project)
-    db_session.commit()
-    db_session.refresh(project)
-    chat_session = ChatSession(user_id=writer.id, project_id=project.id, title="S")
-    db_session.add(chat_session)
-    db_session.commit()
-    db_session.refresh(chat_session)
+    project = make_project(db_session, writer.id, name="Perf Novel")
+    chat_session = make_chat_session(db_session, writer.id, project.id, title="S")
     db_session.add(
         ChatMessage(
             session_id=chat_session.id,
@@ -182,10 +164,7 @@ def test_ux_health_query_budget_and_tool_calls_decoupling(db_session: Session):
 @pytest.mark.integration
 def test_growth_and_stage_latency_reduced_query_counts(db_session: Session):
     writer = _create_user(db_session, "perf_growth_writer")
-    project = Project(name="Draft Proj", owner_id=writer.id)
-    db_session.add(project)
-    db_session.commit()
-    db_session.refresh(project)
+    project = make_project(db_session, writer.id, name="Draft Proj")
     f = File(
         project_id=project.id,
         title="Ch1",
@@ -318,143 +297,146 @@ def _alembic(db_url: str, *args: str) -> None:
 
 @pytest.mark.integration
 @pytest.mark.slow
-def test_admin_analytics_indexes_alembic_round_trip(tmp_path: Path):
-    db_url = f"sqlite:///{tmp_path / 'admin-analytics-indexes.db'}"
-    engine = create_engine(db_url)
-    SQLModel.metadata.create_all(engine)
-    engine.dispose()
+def test_admin_analytics_indexes_alembic_round_trip():
+    from tests._pg_test_utils import isolated_pg_database_url, to_psycopg_sqlalchemy_url
 
-    expected_indexes = {
-        "chat_message": "ix_chat_message_role_created_at",
-        "user": "ix_user_created_at_id",
-        "payment_order": "ix_payment_order_status_paid_at",
-        "subscription_history": "ix_subscription_history_created_at",
-        "file": "ix_file_type_created_at",
-        "admin_audit_log": "ix_admin_audit_log_created_at_id",
-        "points_transaction": "ix_points_transaction_user_id_created_at",
-        "upgrade_funnel_event": "ix_upgrade_funnel_event_user_source_created",
-        "redemption_code": "ix_redemption_code_created_at_id",
-        "referral": "ix_referral_created_at",
-    }
+    with isolated_pg_database_url() as db_url:
+        sa_url = to_psycopg_sqlalchemy_url(db_url)
+        engine = create_engine(sa_url)
+        SQLModel.metadata.create_all(engine)
+        engine.dispose()
 
-    _alembic(db_url, "stamp", REVISION)
-    _alembic(db_url, "downgrade", "-1")
+        expected_indexes = {
+            "chat_message": "ix_chat_message_role_created_at",
+            "user": "ix_user_created_at_id",
+            "payment_order": "ix_payment_order_status_paid_at",
+            "subscription_history": "ix_subscription_history_created_at",
+            "file": "ix_file_type_created_at",
+            "admin_audit_log": "ix_admin_audit_log_created_at_id",
+            "points_transaction": "ix_points_transaction_user_id_created_at",
+            "upgrade_funnel_event": "ix_upgrade_funnel_event_user_source_created",
+            "redemption_code": "ix_redemption_code_created_at_id",
+            "referral": "ix_referral_created_at",
+        }
 
-    engine = create_engine(db_url)
-    inspector = inspect(engine)
-    for table, idx_name in expected_indexes.items():
-        names = {idx["name"] for idx in inspector.get_indexes(table)}
-        assert idx_name not in names
-    with engine.connect() as conn:
-        assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == DOWN_REVISION
-    engine.dispose()
+        _alembic(db_url, "stamp", REVISION)
+        _alembic(db_url, "downgrade", "-1")
 
-    _alembic(db_url, "upgrade", REVISION)
-    engine = create_engine(db_url)
-    inspector = inspect(engine)
-    for table, idx_name in expected_indexes.items():
-        names = {idx["name"] for idx in inspector.get_indexes(table)}
-        assert idx_name in names
-    with engine.connect() as conn:
-        assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == REVISION
-    engine.dispose()
+        engine = create_engine(sa_url)
+        inspector = inspect(engine)
+        for table, idx_name in expected_indexes.items():
+            names = {idx["name"] for idx in inspector.get_indexes(table)}
+            assert idx_name not in names
+        with engine.connect() as conn:
+            assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == DOWN_REVISION
+        engine.dispose()
+
+        _alembic(db_url, "upgrade", REVISION)
+        engine = create_engine(sa_url)
+        inspector = inspect(engine)
+        for table, idx_name in expected_indexes.items():
+            names = {idx["name"] for idx in inspector.get_indexes(table)}
+            assert idx_name in names
+        with engine.connect() as conn:
+            assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == REVISION
+        engine.dispose()
 
 
 @pytest.mark.integration
 @pytest.mark.slow
-def test_chat_message_ux_summary_alembic_round_trip(tmp_path: Path):
+def test_chat_message_ux_summary_alembic_round_trip():
     """Migration 20261124_000000 creates chat_message_ux_summary, backfills legacy rows, and downgrades cleanly."""
-    db_url = f"sqlite:///{tmp_path / 'chat-message-ux-summary.db'}"
-    engine = create_engine(db_url)
-    SQLModel.metadata.create_all(engine)
-    engine.dispose()
+    from tests._pg_test_utils import isolated_pg_database_url, to_psycopg_sqlalchemy_url
 
-    _alembic(db_url, "stamp", UX_SUMMARY_REVISION)
-    _alembic(db_url, "downgrade", "-1")
+    with isolated_pg_database_url() as db_url:
+        sa_url = to_psycopg_sqlalchemy_url(db_url)
+        engine = create_engine(sa_url)
+        SQLModel.metadata.create_all(engine)
+        engine.dispose()
 
-    engine = create_engine(db_url)
-    inspector = inspect(engine)
-    assert not inspector.has_table("chat_message_ux_summary")
-    with engine.begin() as conn:
-        assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == REVISION
-        # Seed a legacy assistant chat_message created before the summary table existed.
-        created = (NOW - timedelta(hours=2)).replace(tzinfo=None)
-        conn.execute(
-            text(
-                """
-                INSERT INTO "user" (id, username, email, hashed_password, is_active, is_superuser, email_verified, created_at, updated_at)
-                VALUES ('u-leg', 'legacy_u', 'legacy@example.com', 'hash', 1, 0, 1, :ts, :ts)
-                """
-            ),
-            {"ts": created},
-        )
-        conn.execute(
-            text(
-                """
-                INSERT INTO project (id, name, project_type, owner_id, is_deleted, created_at, updated_at)
-                VALUES ('p-leg', 'Legacy', 'novel', 'u-leg', 0, :ts, :ts)
-                """
-            ),
-            {"ts": created},
-        )
-        conn.execute(
-            text(
-                """
-                INSERT INTO chat_session (id, user_id, project_id, title, is_active, message_count, created_at, updated_at)
-                VALUES ('s-leg', 'u-leg', 'p-leg', 'S', 1, 1, :ts, :ts)
-                """
-            ),
-            {"ts": created},
-        )
-        conn.execute(
-            text(
-                """
-                INSERT INTO chat_message (id, session_id, role, content, message_metadata, tool_calls, created_at)
-                VALUES ('m-leg', 's-leg', 'assistant', 'hello', :meta, :tc, :ts)
-                """
-            ),
-            {
-                "meta": '{"stop_reason":"end_turn","feedback":{"vote":"down","preset":"too_slow"}}',
-                "tc": '[{"id":"t1","name":"edit_file","status":"success","result":{"data":{"undo":{"undone":true}}}}]',
-                "ts": created,
-            },
-        )
-    engine.dispose()
+        _alembic(db_url, "stamp", UX_SUMMARY_REVISION)
+        _alembic(db_url, "downgrade", "-1")
 
-    _alembic(db_url, "upgrade", UX_SUMMARY_REVISION)
-    engine = create_engine(db_url)
-    inspector = inspect(engine)
-    assert inspector.has_table("chat_message_ux_summary")
-    idx_names = {idx["name"] for idx in inspector.get_indexes("chat_message_ux_summary")}
-    assert "ix_chat_message_ux_summary_created_at" in idx_names
-    assert "ix_chat_message_ux_summary_session_id" in idx_names
-    with engine.connect() as conn:
-        assert (
-            conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-            == UX_SUMMARY_REVISION
-        )
-        row = conn.execute(
-            text(
-                """
-                SELECT round_category, abnormal_reason, feedback_vote, feedback_preset,
-                       ai_edit_cards, ai_edit_undone, ai_delete_cards, ai_delete_restored
-                FROM chat_message_ux_summary
-                WHERE message_id = 'm-leg'
-                """
+        engine = create_engine(sa_url)
+        inspector = inspect(engine)
+        assert not inspector.has_table("chat_message_ux_summary")
+        with engine.begin() as conn:
+            assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == REVISION
+            # Seed a legacy assistant chat_message created before the summary table existed.
+            created = (NOW - timedelta(hours=2)).replace(tzinfo=None)
+            conn.execute(
+                text(
+                    """
+                    INSERT INTO "user" (id, username, email, hashed_password, is_active, is_superuser, email_verified, created_at, updated_at)
+                    VALUES ('u-leg', 'legacy_u', 'legacy@example.com', 'hash', true, false, true, :ts, :ts)
+                    """
+                ),
+                {"ts": created},
             )
-        ).one()
-        assert tuple(row) == ("healthy", None, "down", "too_slow", 1, 1, 0, 0)
-    engine.dispose()
+            conn.execute(
+                text(
+                    """
+                    INSERT INTO project (id, name, project_type, owner_id, is_deleted, created_at, updated_at)
+                    VALUES ('p-leg', 'Legacy', 'novel', 'u-leg', false, :ts, :ts)
+                    """
+                ),
+                {"ts": created},
+            )
+            conn.execute(
+                text(
+                    """
+                    INSERT INTO chat_session (id, user_id, project_id, title, is_active, message_count, created_at, updated_at)
+                    VALUES ('s-leg', 'u-leg', 'p-leg', 'S', true, 1, :ts, :ts)
+                    """
+                ),
+                {"ts": created},
+            )
+            conn.execute(
+                text(
+                    """
+                    INSERT INTO chat_message (id, session_id, role, content, message_metadata, tool_calls, created_at)
+                    VALUES ('m-leg', 's-leg', 'assistant', 'hello', :meta, :tc, :ts)
+                    """
+                ),
+                {
+                    "meta": '{"stop_reason":"end_turn","feedback":{"vote":"down","preset":"too_slow"}}',
+                    "tc": '[{"id":"t1","name":"edit_file","status":"success","result":{"data":{"undo":{"undone":true}}}}]',
+                    "ts": created,
+                },
+            )
+        engine.dispose()
+
+        _alembic(db_url, "upgrade", UX_SUMMARY_REVISION)
+        engine = create_engine(sa_url)
+        inspector = inspect(engine)
+        assert inspector.has_table("chat_message_ux_summary")
+        idx_names = {idx["name"] for idx in inspector.get_indexes("chat_message_ux_summary")}
+        assert "ix_chat_message_ux_summary_created_at" in idx_names
+        assert "ix_chat_message_ux_summary_session_id" in idx_names
+        with engine.connect() as conn:
+            assert (
+                conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+                == UX_SUMMARY_REVISION
+            )
+            row = conn.execute(
+                text(
+                    """
+                    SELECT round_category, abnormal_reason, feedback_vote, feedback_preset,
+                           ai_edit_cards, ai_edit_undone, ai_delete_cards, ai_delete_restored
+                    FROM chat_message_ux_summary
+                    WHERE message_id = 'm-leg'
+                    """
+                )
+            ).one()
+            assert tuple(row) == ("healthy", None, "down", "too_slow", 1, 1, 0, 0)
+        engine.dispose()
 
 
 @pytest.mark.integration
 def test_stage_latency_ai_draft_survival_single_pass_cases(db_session: Session):
     """Single-pass ROW_NUMBER() AI draft survival handles survived, co-edited, deleted, reverted, and user-authored drafts."""
     writer = _create_user(db_session, "perf_survival_writer")
-    project = Project(name="Survival Proj", owner_id=writer.id)
-    db_session.add(project)
-    db_session.commit()
-    db_session.refresh(project)
+    project = make_project(db_session, writer.id, name="Survival Proj")
 
     def _add_draft(title: str, versions: list[tuple[str, str, int]], *, deleted: bool = False):
         f = File(

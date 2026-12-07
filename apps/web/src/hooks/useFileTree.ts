@@ -6,9 +6,13 @@ import { useOptionalAuth } from "../contexts/AuthContext";
 import { useProject } from "../contexts/ProjectContext";
 import { fileApi } from "../lib/api";
 import { isFileTitleTooLong } from "../lib/fileTitle";
-import { FOLDER_TYPE_MAP, MATERIAL_FOLDER_NAMES } from "../lib/folderTypeMap";
+import { inferFolderFileType, MATERIAL_FOLDER_NAMES } from "../lib/folderTypeMap";
 import { findAncestorFolderIds } from "../lib/lastOpenedFile";
-import { clearLiveTreeRemoved, notifyFileRemoved } from "../lib/fileRemovalEvents";
+import {
+  clearLiveTreeRemoved,
+  notifyFileRemoved,
+  recordKnownProjectTree,
+} from "../lib/fileRemovalEvents";
 import { logger } from "../lib/logger";
 import { toast } from "../lib/toast";
 import { readWorkbenchSwr } from "../lib/workbenchSwrCache";
@@ -34,12 +38,13 @@ const isAbortError = (error: unknown): boolean =>
     "name" in error &&
     (error as { name?: unknown }).name === "AbortError");
 
-export const getCreateFileType = (folderTitle: string): string =>
-  FOLDER_TYPE_MAP[folderTitle] || "draft";
+export const getCreateFileType = (folderTitle: string, folderId?: string | null): string =>
+  inferFolderFileType(folderTitle, folderId);
 
 export const isMaterialFolder = (node: FileTreeNode): boolean =>
   node.file_type === "folder" &&
-  MATERIAL_FOLDER_NAMES.some((name) => name === node.title);
+  (node.id.endsWith("-material-folder") ||
+    MATERIAL_FOLDER_NAMES.some((name) => name === node.title));
 
 export interface PendingDeleteFile {
   id: string;
@@ -137,6 +142,7 @@ export function useFileTree(options: UseFileTreeOptions = {}) {
           nextTree = response.tree || [];
         }
         clearLiveTreeRemoved(currentProjectId, nextTree);
+        recordKnownProjectTree(currentProjectId, nextTree);
         setTree(nextTree);
         setLoadError(false);
         if (
@@ -219,6 +225,7 @@ export function useFileTree(options: UseFileTreeOptions = {}) {
       const swrEntry = readWorkbenchSwr(userId, currentProjectId);
       if (swrEntry) {
         const cachedTree = swrEntry.files || [];
+        recordKnownProjectTree(currentProjectId, cachedTree);
         setTree(cachedTree);
         const rootFolderIds = cachedTree
           .filter((node) => node.file_type === "folder")

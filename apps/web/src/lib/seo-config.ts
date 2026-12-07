@@ -64,7 +64,7 @@ import { getBaseUrl } from './utils';
  * // }
  * ```
  */
-function getHomePageSchema(): { zh: SEOConfig["schema"]; en: SEOConfig["schema"] } {
+function getHomePageSchema(): { zh: SEOConfig["schema"]; 'zh-TW': SEOConfig["schema"]; en: SEOConfig["schema"] } {
   const baseUrl = getBaseUrl();
 
   return {
@@ -72,6 +72,11 @@ function getHomePageSchema(): { zh: SEOConfig["schema"]; en: SEOConfig["schema"]
       baseUrl,
       BRAND_NAME,
       'AI 小说与剧本写作助手，支持大纲规划、角色管理、世界观设定与章节创作'
+    ) as SEOConfig["schema"],
+    'zh-TW': generateSoftwareApplicationSchema(
+      baseUrl,
+      'ZenStory',
+      'AI 小說與劇本寫作助手，支援大綱規劃、角色管理、世界觀設定與章節創作'
     ) as SEOConfig["schema"],
     en: generateSoftwareApplicationSchema(
       baseUrl,
@@ -124,6 +129,13 @@ export const pageSEOConfig: Record<string, SEOPageConfig> = {
       noindex: false,  // 公开页面，允许索引
       schema: homePageSchema.zh,
     },
+    'zh-TW': {
+      title: 'ZenStory — AI 小說寫作工作台',
+      description: 'ZenStory 是一款 AI 小說與劇本寫作助手，支援大綱規劃、角色管理、世界觀設定與章節創作',
+      keywords: ['AI寫作', '小說創作', '寫作助手', '智慧創作'],
+      noindex: false,
+      schema: homePageSchema['zh-TW'],
+    },
     en: {
       title: `${BRAND_NAME} - Create Unforgettable Stories`,
       description: `${BRAND_NAME} is an AI novel writing assistant featuring outline planning, character management, and world-building`,
@@ -138,6 +150,11 @@ export const pageSEOConfig: Record<string, SEOPageConfig> = {
       description: `登录你的 ${BRAND_NAME} 账号`,
       noindex: true,  // 需要登录，不允许索引
     },
+    'zh-TW': {
+      title: '登入 - ZenStory',
+      description: '登入你的 ZenStory 帳號',
+      noindex: true,
+    },
     en: {
       title: `Login - ${BRAND_NAME}`,
       description: `Sign in to your ${BRAND_NAME} account`,
@@ -149,6 +166,11 @@ export const pageSEOConfig: Record<string, SEOPageConfig> = {
       title: `注册 - ${BRAND_NAME}`,
       description: `创建 ${BRAND_NAME} 账号`,
       noindex: true,  // 需要登录，不允许索引
+    },
+    'zh-TW': {
+      title: '註冊 - ZenStory',
+      description: '建立 ZenStory 帳號',
+      noindex: true,
     },
     en: {
       title: `Register - ${BRAND_NAME}`,
@@ -166,6 +188,11 @@ export const pageSEOConfig: Record<string, SEOPageConfig> = {
       description: '管理你的写作项目',
       noindex: true,  // 需要登录，不允许索引
     },
+    'zh-TW': {
+      title: '工作台 - ZenStory',
+      description: '管理你的寫作專案',
+      noindex: true,
+    },
     en: {
       title: `Dashboard - ${BRAND_NAME}`,
       description: 'Manage your writing projects',
@@ -176,28 +203,38 @@ export const pageSEOConfig: Record<string, SEOPageConfig> = {
   // of the generic site title.
   '/dashboard/projects': {
     zh: { title: `我的项目 - ${BRAND_NAME}`, description: '管理你的写作项目', noindex: true },
+    'zh-TW': { title: `我的專案 - ${BRAND_NAME}`, description: '管理你的寫作專案', noindex: true },
     en: { title: `My Projects - ${BRAND_NAME}`, description: 'Manage your writing projects', noindex: true },
   },
   '/dashboard/materials': {
     zh: { title: `素材库 - ${BRAND_NAME}`, description: '上传参考小说并拆解', noindex: true },
+    'zh-TW': { title: `素材庫 - ${BRAND_NAME}`, description: '上傳參考小說並拆解', noindex: true },
     en: { title: `Materials - ${BRAND_NAME}`, description: 'Upload and break down reference novels', noindex: true },
   },
   '/dashboard/skills': {
     zh: { title: `技能 - ${BRAND_NAME}`, description: '管理写作技能', noindex: true },
+    'zh-TW': { title: `技能 - ${BRAND_NAME}`, description: '管理寫作技能', noindex: true },
     en: { title: `Skills - ${BRAND_NAME}`, description: 'Manage writing skills', noindex: true },
   },
   '/dashboard/billing': {
     zh: { title: `订阅权益 - ${BRAND_NAME}`, description: '套餐与用量', noindex: true },
+    'zh-TW': { title: `訂閱方案 - ${BRAND_NAME}`, description: '方案與用量', noindex: true },
     en: { title: `Plans & Benefits - ${BRAND_NAME}`, description: 'Plans and usage', noindex: true },
   },
   '/onboarding/persona': {
     zh: { title: `选择作品类型 - ${BRAND_NAME}`, description: '选择你的写作方向', noindex: true },
+    'zh-TW': { title: `選擇作品類型 - ${BRAND_NAME}`, description: '選擇你的寫作方向', noindex: true },
     en: { title: `Choose a Format - ${BRAND_NAME}`, description: 'Choose what you write', noindex: true },
   },
   '/verify-email': {
     zh: {
       title: `验证邮箱 - ${BRAND_NAME}`,
       description: '验证你的邮箱地址',
+      noindex: true,
+    },
+    'zh-TW': {
+      title: '驗證電子信箱 - ZenStory',
+      description: '驗證你的電子信箱地址',
       noindex: true,
     },
     en: {
@@ -213,6 +250,12 @@ export const pageSEOConfig: Record<string, SEOPageConfig> = {
       keywords: [`${BRAND_NAME} 文档`, 'AI小说写作教程', '写作工作台'],
       noindex: false,  // 公开文档，允许索引
     },
+    'zh-TW': {
+      title: '說明文件 - ZenStory',
+      description: 'ZenStory 使用說明：快速入門、使用者指南、進階技巧、參考資料與疑難排解',
+      keywords: ['ZenStory 說明文件', 'AI小說寫作教學', '寫作工作台'],
+      noindex: false,
+    },
     en: {
       title: `Documentation - ${BRAND_NAME}`,
       description: `${BRAND_NAME} documentation: getting started, user guide, advanced workflows, reference and troubleshooting`,
@@ -226,6 +269,11 @@ export const pageSEOConfig: Record<string, SEOPageConfig> = {
       description: `${BRAND_NAME} 订阅方案与权益对比`,
       noindex: false,  // 公开页面
     },
+    'zh-TW': {
+      title: '訂閱方案 - ZenStory',
+      description: 'ZenStory 訂閱方案與權益對比',
+      noindex: false,
+    },
     en: {
       title: `Pricing - ${BRAND_NAME}`,
       description: `${BRAND_NAME} subscription plans and benefits`,
@@ -237,6 +285,11 @@ export const pageSEOConfig: Record<string, SEOPageConfig> = {
       title: '隐私政策 - ZenStory',
       description: 'ZenStory 的隐私政策',
       noindex: false,  // 公开页面
+    },
+    'zh-TW': {
+      title: '隱私權政策 - ZenStory',
+      description: 'ZenStory 的隱私權政策',
+      noindex: false,
     },
     en: {
       title: 'Privacy Policy - ZenStory',
@@ -250,6 +303,11 @@ export const pageSEOConfig: Record<string, SEOPageConfig> = {
       description: 'ZenStory 的服务条款',
       noindex: false,  // 公开页面
     },
+    'zh-TW': {
+      title: '服務條款 - ZenStory',
+      description: 'ZenStory 的服務條款',
+      noindex: false,
+    },
     en: {
       title: 'Terms of Service - ZenStory',
       description: 'Terms of Service of ZenStory',
@@ -261,6 +319,11 @@ export const pageSEOConfig: Record<string, SEOPageConfig> = {
       title: `授权回调 - ${BRAND_NAME}`,
       description: 'OAuth 授权回调处理',
       noindex: true,  // 回调页面，不允许索引
+    },
+    'zh-TW': {
+      title: '授權回呼 - ZenStory',
+      description: 'OAuth 授權回呼處理',
+      noindex: true,
     },
     en: {
       title: `Auth Callback - ${BRAND_NAME}`,
@@ -291,6 +354,11 @@ export const defaultSEOConfig: SEOPageConfig = {
   zh: {
     title: `${BRAND_NAME} - 创作让人难忘的故事`,
     description: 'AI 小说与剧本写作助手，支持大纲规划、角色管理、世界观设定与章节创作',
+    noindex: false,
+  },
+  'zh-TW': {
+    title: 'ZenStory — AI 小說寫作工作台',
+    description: 'AI 小說與劇本寫作助手，支援大綱規劃、角色管理、世界觀設定與章節創作',
     noindex: false,
   },
   en: {

@@ -94,9 +94,14 @@ class FileUpdate(BaseModel):
     title: str | None = Field(default=None, description="New title")
     content: str | None = Field(default=None, description="New content")
     order: int | None = Field(default=None, ge=0, le=MAX_FILE_ORDER, description="New sort order among siblings")
+    base_revision: int | None = Field(
+        default=None,
+        ge=1,
+        description="Optional monotonic integer revision token from the loaded file. Nonmatching revisions return 409.",
+    )
     base_updated_at: datetime | None = Field(
         default=None,
-        description="Optional optimistic concurrency token from the loaded file. Nonmatching timestamps return 409.",
+        description="Optional legacy optimistic concurrency token from the loaded file. Checked when base_revision is omitted.",
     )
 
 
@@ -120,6 +125,7 @@ class FileResponse(BaseModel):
     parent_id: str | None
     order: int
     file_metadata: str | None
+    revision: int = 1
     created_at: datetime
     updated_at: datetime
 
@@ -128,7 +134,7 @@ class FileResponse(BaseModel):
     # All valid fields for ?fields= parameter
     VALID_FIELDS: ClassVar[set[str]] = {
         "id", "project_id", "title", "content", "file_type",
-        "parent_id", "order", "file_metadata", "created_at", "updated_at",
+        "parent_id", "order", "file_metadata", "revision", "created_at", "updated_at",
     }
 
 
@@ -256,16 +262,11 @@ def _load_accessible_file(
 ) -> File:
     """Load a live file the key may use: another user's file is 404, a project outside the key's allowlist 403."""
     if for_write:
-        from database import is_postgres
-
-        if is_postgres:
-            file = session.exec(
-                select(File).where(File.id == file_id)
-                .with_for_update(key_share=True)
-                .execution_options(populate_existing=True)
-            ).first()
-        else:
-            file = session.get(File, file_id, populate_existing=True)
+        file = session.exec(
+            select(File).where(File.id == file_id)
+            .with_for_update(key_share=True)
+            .execution_options(populate_existing=True)
+        ).first()
     else:
         file = session.get(
             File, file_id,
@@ -571,6 +572,7 @@ def list_files(
         File.parent_id,
         File.order,
         File.file_metadata,
+        File.revision,
         File.created_at,
         File.updated_at,
     ]
@@ -738,7 +740,7 @@ def get_file(
     columns = [
         File.id, File.project_id, File.title, File.file_type,
         File.parent_id, File.order, File.file_metadata,
-        File.created_at, File.updated_at,
+        File.revision, File.created_at, File.updated_at,
     ]
     if include_content:
         columns.append(File.content)
@@ -843,16 +845,28 @@ def update_file(
     """
     session, user_id, api_key = context
 
-    from database import is_postgres
-    from utils.file_write_lock import file_write_lock
-
-    # Serialize with web/editor/tool writes and refresh after taking the lock.
-    # This sync endpoint keeps DB IO and SQLite lock waits off the event loop.
-    lock_ctx = contextlib.nullcontext() if is_postgres else file_write_lock(file_id)
-    with lock_ctx:
+    # Serialize with web/editor/tool writes via PostgreSQL FOR NO KEY UPDATE row lock.
+    with contextlib.nullcontext():
         file = _load_accessible_file(session, user_id, api_key, file_id, for_write=True)
         current_stamp = normalize_datetime_to_utc(file.updated_at)
-        if file_data.base_updated_at is not None:
+        current_revision = file.revision if isinstance(file.revision, int) and file.revision >= 1 else 1
+        if file_data.base_revision is not None:
+            if file_data.base_revision != current_revision:
+                detail: dict[str, object] = {
+                    "reason": "stale_write",
+                    "file_id": file.id,
+                    "current_revision": current_revision,
+                    "base_revision": file_data.base_revision,
+                    "current_updated_at": current_stamp.isoformat(),
+                }
+                if file_data.base_updated_at is not None:
+                    detail["base_updated_at"] = normalize_datetime_to_utc(file_data.base_updated_at).isoformat()
+                raise APIException(
+                    error_code=ErrorCode.RESOURCE_CONFLICT,
+                    status_code=409,
+                    detail=detail,
+                )
+        elif file_data.base_updated_at is not None:
             expected = normalize_datetime_to_utc(file_data.base_updated_at)
             if expected != current_stamp:
                 raise APIException(
@@ -861,6 +875,7 @@ def update_file(
                     detail={
                         "reason": "stale_write",
                         "file_id": file.id,
+                        "current_revision": current_revision,
                         "current_updated_at": current_stamp.isoformat(),
                         "base_updated_at": expected.isoformat(),
                     },
@@ -893,8 +908,10 @@ def update_file(
                     error_code=ErrorCode.VALIDATION_ERROR, status_code=400, message=str(exc),
                 ) from exc
 
-        file.title = prospective_title
-        file.content = prospective_content
+        if prospective_title != file.title:
+            file.title = prospective_title
+        if content_changed:
+            file.content = prospective_content
         file.order = prospective_order
 
         file.updated_at = advance_timestamp(current_stamp, now=utcnow())
@@ -938,11 +955,7 @@ def delete_file(
 
     file = _load_accessible_file(session, user_id, api_key, file_id)
     lock_project_for_files(session, file.project_id, exclusive=True)
-    from database import is_postgres
-    from utils.file_write_lock import file_write_lock
-
-    lock_ctx = contextlib.nullcontext() if is_postgres else file_write_lock(file_id)
-    with lock_ctx:
+    with contextlib.nullcontext():
         file = _load_accessible_file(session, user_id, api_key, file_id, for_write=True)
 
         # Soft delete
@@ -986,11 +999,7 @@ def move_file(
 
     file = _load_accessible_file(session, user_id, api_key, file_id)
     lock_project_for_files(session, file.project_id, exclusive=True)
-    from database import is_postgres
-    from utils.file_write_lock import file_write_lock
-
-    lock_ctx = contextlib.nullcontext() if is_postgres else file_write_lock(file_id)
-    with lock_ctx:
+    with contextlib.nullcontext():
         file = _load_accessible_file(session, user_id, api_key, file_id, for_write=True)
         prospective_parent_id = _validate_parent(
             session, file.project_id, move_data.parent_id,
