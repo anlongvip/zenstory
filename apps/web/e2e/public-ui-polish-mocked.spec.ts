@@ -30,7 +30,11 @@ for (const width of [320, 390, 768, 1440]) {
       await page.goto('/');
       await expect(page.getByRole('main')).toBeVisible();
       if (width < 1024) {
-        await page.getByRole('button', { name: language === 'zh' ? '打开菜单' : 'Open menu', exact: true }).click();
+        const menuButton = page.locator('header button[aria-controls="public-header-mobile-menu"]');
+        await expect(menuButton).toHaveAccessibleName(language === 'zh' ? '打开菜单' : 'Open menu');
+        await menuButton.focus();
+        await page.keyboard.press('Enter');
+        await expect(menuButton).toHaveAttribute('aria-expanded', 'true');
         const menu = page.getByRole('menu');
         const bounds = (await menu.boundingBox())!;
         expect(bounds.y).toBe(48);
