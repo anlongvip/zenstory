@@ -58,7 +58,7 @@ _PLACEHOLDER_RE = re.compile(r"\{[a-zA-Z_][a-zA-Z0-9_]*\}")
     ("lang", "expected_html_lang", "expected_subject_fragment", "expected_reset_fragment"),
     [
         ("zh", "zh-CN", "验证您的邮箱", f"重设你的 {BRAND_NAME} 密码"),
-        ("zh-TW", "zh-TW", "驗證你的電子郵件", f"重新設定你的 {BRAND_NAME} 密碼"),
+        ("zh-TW", "zh-TW", "驗證你的電子郵件", "重新設定你的 ZenStory 密碼"),
         ("en", "en", "Verify Your Email", f"Reset your {BRAND_NAME} password"),
         ("id", "id", "Verifikasi Email Anda", "Atur ulang kata sandi"),
         ("pt", "pt-BR", "Verifique seu e-mail", "Redefina sua senha"),
